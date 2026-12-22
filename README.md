@@ -2,6 +2,7 @@
 
 Use an Android tablet as an extra Windows monitor over a USB cable, with touch. It needs no network and no USB debugging.
 
+- **Touchscreen:** while the tablet is your extra monitor, you can use its touchscreen to control Windows: tap, swipe, press and hold, and use several fingers at once.
 - The extra monitor exists only while the tablet is connected. When it is unplugged, Windows moves the windows back to the other screens.
 - HEVC video is encoded by the graphics chip. The cursor is sent separately so it stays responsive.
 
