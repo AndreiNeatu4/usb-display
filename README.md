@@ -3,6 +3,7 @@
 Use an Android tablet as an extra Windows monitor over a USB cable, with touch. It needs no network and no USB debugging.
 
 - **Touchscreen:** while the tablet is your extra monitor, you can use its touchscreen to control Windows: tap, swipe, press and hold, and use several fingers at once.
+- **Duplicate desktop:** if Windows duplicates the tablet with another monitor, the tablet shows that monitor, and its touchscreen controls it.
 - The extra monitor exists only while the tablet is connected. When it is unplugged, Windows moves the windows back to the other screens.
 - HEVC video is encoded by the graphics chip. The cursor is sent separately so it stays responsive.
 
@@ -66,7 +67,6 @@ Do not run a setup file built from `develop` on a PC that should keep the stable
 
 ## To do
 
-- [ ] **Duplicate desktop:** when Windows duplicates the tablet screen with one of the other monitors, make sure the picture works as intended and the tablet can still be used for touch gestures.
 - [ ] **Graphics chip choice:** pick the right chip on PCs with a graphics card and CPU video output, and fall back to another if it fails.
 - [ ] **Mode switch** in the tray menu: extend, duplicate or tablet off.
 - [ ] **Quality setting:** sharp, balanced or smooth.

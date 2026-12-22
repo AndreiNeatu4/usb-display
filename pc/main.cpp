@@ -144,19 +144,20 @@ struct Session {
     ComPtr<IMFTransform> enc; ComPtr<IMFMediaEventGenerator> events; ComPtr<IMFDXGIDeviceManager> mgr;
     UINT w = 0, h = 0; RECT rect{}; std::atomic<int> need{ 0 }, inflight{ 0 }; HANDLE wake = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     std::mutex rm; std::map<int64_t, Record> rec; int64_t bestRtt = INT64_MAX, offset = 0; std::vector<int64_t> rtts;
+    std::wstring twin; // The real monitor that Windows duplicates on the tablet, if any.
     bool lost = false, linked = false; int captured = 0, skipped = 0, cursorMsgs = 0;
 
     ~Session() { CloseHandle(wake); }
 
     void initDevice() {
         ComPtr<IDXGIFactory1> f; check(CreateDXGIFactory1(IID_PPV_ARGS(&f)), "CreateDXGIFactory1");
-        ComPtr<IDXGIAdapter1> a, pick; int idx = 0, chosen = -1; bool foundVirtual = false;
+        ComPtr<IDXGIAdapter1> a, pick; int idx = 0, chosen = -1; bool foundVirtual = false; if (o.monitor < 0) twin = vmon::partner();
         for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
             DXGI_ADAPTER_DESC1 ad; a->GetDesc1(&ad); ComPtr<IDXGIOutput> out;
             for (UINT j = 0; a->EnumOutputs(j, &out) != DXGI_ERROR_NOT_FOUND; j++) {
                 DXGI_OUTPUT_DESC d; out->GetDesc(&d);
-                bool virt = isVirtual(d.DeviceName), prim = !d.DesktopCoordinates.left && !d.DesktopCoordinates.top;
-                printf("monitor %d: %ls%s (%ldx%ld)\n", idx, d.DeviceName, virt ? " virtual" : prim ? " primary" : "", d.DesktopCoordinates.right - d.DesktopCoordinates.left, d.DesktopCoordinates.bottom - d.DesktopCoordinates.top);
+                bool virt = twin.empty() ? isVirtual(d.DeviceName) : twin == d.DeviceName, prim = !d.DesktopCoordinates.left && !d.DesktopCoordinates.top;
+                printf("monitor %d: %ls%s (%ldx%ld)\n", idx, d.DeviceName, virt ? twin.empty() ? " virtual" : " duplicated on the tablet" : prim ? " primary" : "", d.DesktopCoordinates.right - d.DesktopCoordinates.left, d.DesktopCoordinates.bottom - d.DesktopCoordinates.top);
                 bool take = o.monitor >= 0 ? idx == o.monitor : (virt && !foundVirtual) || (prim && !foundVirtual); foundVirtual |= virt; idx++;
                 if (take) { chosen = idx - 1; pick = a; output.Reset(); check(out.As(&output), "IDXGIOutput1"); rect = d.DesktopCoordinates; }
             }
@@ -285,7 +286,7 @@ struct Session {
         setStatus("connected"); std::thread te([this] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); encoderLoop(); }), tr([this] { receiveLoop(); });
         touch.open(rect);
         std::thread ta; if (o.touchtest) ta = std::thread([this] { touchWindow(link.alive, overlay); }); else if (o.activity) ta = std::thread([this] { activityWindow(rect, link.alive); });
-        int64_t start = nowUs(), lastPing = 0, lastTouch = 0, pinchStep = 0, frameTs = 0, nextSynth = start; int n = 0; bool dirty = false; std::vector<BYTE> shape;
+        int64_t start = nowUs(), lastPing = 0, lastTouch = 0, lastMode = start, pinchStep = 0, frameTs = 0, nextSynth = start; int n = 0; bool dirty = false; std::vector<BYTE> shape;
         try {
             while (link.alive && (!o.seconds || nowUs() - start < o.seconds * 1000000LL)) {
                 if (nowUs() - lastPing > 100000) {
@@ -294,6 +295,8 @@ struct Session {
                     if (!o.seconds) { std::lock_guard<std::mutex> l(rm); while (rec.size() > 600) rec.erase(rec.begin()); if (rtts.size() > 1000) rtts.clear(); if (touchLag.size() > 1000) touchLag.clear(); }
                 }
                 if (nowUs() - lastPong > 3000000) throw std::runtime_error("the tablet stopped answering");
+                // Leaving duplicate mode does not disturb the real monitor's capture, so it has to be noticed here.
+                if (!twin.empty() && nowUs() - lastMode > 1000000) { lastMode = nowUs(); if (vmon::partner() != twin) throw std::runtime_error("the display changed"); }
                 if (nowUs() - lastTouch > 40000) { lastTouch = nowUs(); touch.keepAlive(); }
                 if (o.touchtest && overlay && nowUs() - start > 6000000 + pinchStep * 16000 && pinchStep <= 30) { // Two-finger spread, fed through the same path as real touches.
                     int a = pinchStep == 0 ? 0 : pinchStep == 30 ? 2 : 1, k = (int)pinchStep * 500; Contact c[2] = { { 0, a, 30000 - k, 32768 }, { 1, a, 35000 + k, 32768 } }; if (!a) printf("two-finger test\n"); touch.handle(c, 2); pinchStep++;
