@@ -19,6 +19,14 @@ Use an Android tablet as an extra Windows monitor over a USB cable, with touch. 
 
 While paired, the tablet uses the WinUSB driver on that PC, so it does not appear in File Explorer. Uninstalling is meant to restore this.
 
+### Duplicate is missing in Windows
+
+If Windows display settings only offer **Extend** and **Disconnect** for the tablet, virtual resolution may be turned off for your other monitors. Windows seems to need it to duplicate the tablet with a monitor.
+
+- **Check:** in the registry, look under `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore`. `VMSDisabled` = `1` means it is off for that monitor.
+- **Fix:** turn it on with the Windows function `DisplayConfigSetDeviceInfo`, using `DISPLAYCONFIG_SUPPORT_VIRTUAL_RESOLUTION` with `disableMonitorVirtualResolution` set to `0`. On the PC where this was found, Duplicate appeared without a restart. Editing the registry value by hand is not tested.
+- **Games:** the effect on games is not tested. Lower or stretched resolutions in full screen may look or feel different. To undo it, set the same field to `1`.
+
 ## How it works
 
 | Folder | Contents |
