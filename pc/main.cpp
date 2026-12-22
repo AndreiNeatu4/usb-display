@@ -341,7 +341,20 @@ static void adb(const wchar_t* args, const char* what) {
 
 static void setStatus(const std::string&);
 
+#ifdef DEV
+#define APP_NAME L"USB Display Dev"
+#define TRAY_ID L"UsbDisplayTrayDev"
+// Both versions need the same tablet and virtual monitor, so a development build waits its turn.
+static bool installedVersionRuns() { return FindWindowW(L"UsbDisplayTray", nullptr) != nullptr; }
+#else
+#define APP_NAME L"USB Display"
+#define TRAY_ID L"UsbDisplayTray"
+#endif
+
 static int program(int argc, char** argv) {
+#ifdef DEV
+    if (installedVersionRuns()) { printf("The installed USB Display is running. Exit it from its icon next to the clock first.\n"); return 2; }
+#endif
     setvbuf(stdout, nullptr, _IONBF, 0); LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_freq = f.QuadPart;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); timeBeginPeriod(1);
     WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION);
@@ -371,7 +384,7 @@ static int program(int argc, char** argv) {
 #ifdef TRAY
 static HWND g_tray; static NOTIFYICONDATAW g_icon{};
 static void setStatus(const std::string& t) {
-    static std::string shown; if (t == shown) return; shown = t; printf("status: %s\n", t.c_str()); std::wstring w = L"USB Display: " + std::wstring(t.begin(), t.end()); wcsncpy_s(g_icon.szTip, w.c_str(), _TRUNCATE);
+    static std::string shown; if (t == shown) return; shown = t; printf("status: %s\n", t.c_str()); std::wstring w = APP_NAME L": " + std::wstring(t.begin(), t.end()); wcsncpy_s(g_icon.szTip, w.c_str(), _TRUNCATE);
     if (g_tray) { g_icon.uFlags = NIF_TIP; Shell_NotifyIconW(NIM_MODIFY, &g_icon); }
 }
 static LRESULT CALLBACK trayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -388,15 +401,18 @@ static LRESULT CALLBACK trayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
-    CreateMutexW(nullptr, FALSE, L"Local\\UsbDisplayTray"); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
-    wchar_t dir[MAX_PATH]; ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\USB Display", dir, MAX_PATH); CreateDirectoryW(dir, nullptr);
+#ifdef DEV
+    if (installedVersionRuns()) { MessageBoxW(nullptr, L"The installed USB Display is running. Exit it from its icon next to the clock first, then replug the tablet.", APP_NAME, MB_OK | MB_ICONINFORMATION); return 2; }
+#endif
+    CreateMutexW(nullptr, FALSE, L"Local\\" TRAY_ID); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    wchar_t dir[MAX_PATH]; ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\" APP_NAME, dir, MAX_PATH); CreateDirectoryW(dir, nullptr);
     
 #pragma warning(suppress : 4996) // The _s variant locks the log against readers.
     _wfreopen((std::wstring(dir) + L"\\log.txt").c_str(), L"w", stdout);
-    WNDCLASSW c{}; c.lpfnWndProc = trayProc; c.hInstance = inst; c.lpszClassName = L"UsbDisplayTray"; RegisterClassW(&c); g_tray = CreateWindowW(c.lpszClassName, L"USB Display", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    WNDCLASSW c{}; c.lpfnWndProc = trayProc; c.hInstance = inst; c.lpszClassName = TRAY_ID; RegisterClassW(&c); g_tray = CreateWindowW(c.lpszClassName, APP_NAME, 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     g_icon.cbSize = sizeof g_icon; g_icon.hWnd = g_tray; g_icon.uID = 1; g_icon.uCallbackMessage = WM_APP; g_icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_icon.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); if (!g_icon.hIcon) g_icon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
-    wcscpy_s(g_icon.szTip, L"USB Display: starting"); Shell_NotifyIconW(NIM_ADD, &g_icon);
+    wcscpy_s(g_icon.szTip, APP_NAME L": starting"); Shell_NotifyIconW(NIM_ADD, &g_icon);
     std::thread([] { program(__argc, __argv); }).detach();
     MSG m; while (GetMessage(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessage(&m); } ExitProcess(0);
 }

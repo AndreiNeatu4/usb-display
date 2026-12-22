@@ -6,7 +6,12 @@
 #include <algorithm>
 #include <cstdio>
 namespace vmon {
-static const wchar_t KEY[] = L"Software\\USB Display"; static std::mutex lock; static bool closing = false, hidden = false;
+#ifdef DEV
+static const wchar_t KEY[] = L"Software\\USB Display Dev";
+#else
+static const wchar_t KEY[] = L"Software\\USB Display";
+#endif
+static std::mutex lock; static bool closing = false, hidden = false;
 struct Dev { std::wstring name; bool on = false; };
 inline Dev find() {
     Dev best; int score = 0; DISPLAY_DEVICEW d{ sizeof d };

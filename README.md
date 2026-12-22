@@ -47,6 +47,18 @@ setup\build.bat
 
 The first Android build creates `android/debug.keystore`, which git ignores. Keep a private backup: an APK signed with another key cannot update an installed app.
 
+## Development
+
+`main` is the stable version. New work happens on `develop`.
+
+Development builds do not replace an installed USB Display: they have their own tablet app (**USB Display Dev**), log (`%LOCALAPPDATA%\USB Display Dev`) and settings. They share the tablet, virtual monitor and helper service with the installed version, so only one can run at a time.
+
+1. Run `bash android/build.sh dev` and `pc\build.bat`, then install `dist/USBDisplay-tablet-dev.apk` on the tablet.
+2. Exit the installed USB Display and replug the tablet.
+3. Run `pc\out\USBDisplay-dev.exe`, or `pc\out\devconsole.exe` to see the log in a terminal.
+
+Do not run a setup file built from `develop` on a PC that should keep the stable version, because setup replaces it.
+
 ## Testing
 
 - **Tested:** the PC setup file also works on a second PC.
@@ -55,6 +67,12 @@ The first Android build creates `android/debug.keystore`, which git ignores. Kee
 ## To do
 
 - [ ] **Duplicate desktop:** when Windows duplicates the tablet screen with one of the other monitors, make sure the picture works as intended and the tablet can still be used for touch gestures.
+- [ ] **Start with Windows**, so the screen appears as soon as the tablet is plugged in.
+- [ ] **Graphics chip choice:** pick the right chip on PCs with a graphics card and CPU video output, and fall back to another if it fails.
+- [ ] **Mode switch** in the tray menu: extend, duplicate or tablet off.
+- [ ] **Quality setting:** sharp, balanced or smooth.
+- [ ] **Problem report** in the tray menu that saves the logs and PC details in one file.
+- [ ] **Touchpad mode, shortcut bar, portrait mode and pen support.**
 
 ## Third-party
 

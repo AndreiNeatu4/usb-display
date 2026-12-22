@@ -64,7 +64,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override protected void onResume() { super.onResume(); openAccessory(); }
     void openAccessory() {
         if (accessory != null) return; UsbManager m = getSystemService(UsbManager.class); UsbAccessory[] list = m.getAccessoryList(); if (list == null) return;
-        UsbAccessory a = list[0]; if (!"UsbDisplay".equals(a.getManufacturer())) return;
+        UsbAccessory a = list[0]; if (!(getPackageName().endsWith(".dev") ? "UsbDisplayDev" : "UsbDisplay").equals(a.getManufacturer())) return;
         if (!m.hasPermission(a)) { if (!asked) { asked = true; m.requestPermission(a, android.app.PendingIntent.getBroadcast(this, 0, new Intent(ACTION_PERMISSION).setPackage(getPackageName()), android.app.PendingIntent.FLAG_MUTABLE)); } return; }
         try { accessory = m.openAccessory(a); } catch (RuntimeException e) { Log.w(TAG, "open failed", e); }
         if (accessory != null) { ParcelFileDescriptor f = accessory; new Thread(() -> serveUsb(f), "usb").start(); }
