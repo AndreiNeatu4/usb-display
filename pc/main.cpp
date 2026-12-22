@@ -40,6 +40,7 @@ struct Header { uint8_t type; uint32_t len; int64_t ts; };
 
 #include "usb.h"
 #include "monitor.h"
+#include "autostart.h"
 
 struct Options { int monitor = -1, /* -1: the virtual monitor, else the primary one */ fps = 60, mbps = 30, seconds = 0, port = 27283; bool hevc = true, synthetic = false, activity = false, retry = false, touchtest = false, viaAdb = false; };
 struct Record { int64_t submit = 0, encoded = 0, sent = 0, recv = 0, decoded = 0, rendered = 0; size_t bytes = 0; };
@@ -353,6 +354,7 @@ static bool installedVersionRuns() { return FindWindowW(L"UsbDisplayTray", nullp
 
 static int program(int argc, char** argv) {
 #ifdef DEV
+    if (argc > 1 && !strcmp(argv[1], "--autostart-test")) return autostart::test();
     if (installedVersionRuns()) { printf("The installed USB Display is running. Exit it from its icon next to the clock first.\n"); return 2; }
 #endif
     setvbuf(stdout, nullptr, _IONBF, 0); LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_freq = f.QuadPart;
@@ -392,9 +394,9 @@ static LRESULT CALLBACK trayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == created) { g_icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; Shell_NotifyIconW(NIM_ADD, &g_icon); return 0; }
     if (m == WM_APP && (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_LBUTTONUP)) {
         HMENU menu = CreatePopupMenu(); AppendMenuW(menu, MF_GRAYED, 0, g_icon.szTip); AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, 0, 2, L"Display settings"); AppendMenuW(menu, 0, 1, L"Exit"); POINT p; GetCursorPos(&p); SetForegroundWindow(h);
+        bool startup = autostart::enabled(APP_NAME); AppendMenuW(menu, startup ? MF_CHECKED : 0, 3, L"Start with Windows"); AppendMenuW(menu, 0, 2, L"Display settings"); AppendMenuW(menu, 0, 1, L"Exit"); POINT p; GetCursorPos(&p); SetForegroundWindow(h);
         int c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(menu);
-        if (c == 1) DestroyWindow(h); else if (c == 2) ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL); return 0;
+        if (c == 1) DestroyWindow(h); else if (c == 3) { if (!autostart::set(APP_NAME, !startup)) MessageBoxW(h, L"Windows did not allow changing this setting.", APP_NAME, MB_OK | MB_ICONWARNING); } else if (c == 2) ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL); return 0;
     }
     if (m == WM_DESTROY) { Shell_NotifyIconW(NIM_DELETE, &g_icon); vmon::off(true); PostQuitMessage(0); return 0; }
     if (m == WM_ENDSESSION && w) { vmon::off(true); return 0; }
