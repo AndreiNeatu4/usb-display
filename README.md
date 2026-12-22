@@ -67,10 +67,20 @@ Do not run a setup file built from `develop` on a PC that should keep the stable
 
 ## To do
 
+**Next**
 - [ ] **Graphics chip choice:** pick the right chip on PCs with a graphics card and CPU video output, and fall back to another if it fails.
-- [ ] **Quality setting:** sharp, balanced or smooth.
 - [ ] **Problem report** in the tray menu that saves the logs and PC details in one file.
-- [ ] **Touchpad mode, shortcut bar, portrait mode and pen support.**
+
+**Later, if needed**
+- [ ] **Quality setting:** sharp, balanced or smooth. The resolution can already be changed in Windows Settings.
+- [ ] **Touchpad mode:** use the tablet as a large touchpad for the other monitors.
+- [ ] **Shortcut bar** on the tablet with buttons such as copy, paste and undo.
+- [ ] **Portrait mode:** turn the Windows screen together with the tablet.
+- [ ] **Pen support** with pressure and hover.
+
+**Finished on `develop`, for the next version**
+- [x] **Start with Windows**, an option in the tray menu.
+- [x] **Duplicate desktop** with picture and touch.
 
 ## Third-party
 
