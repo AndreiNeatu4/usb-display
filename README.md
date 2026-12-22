@@ -14,7 +14,7 @@ Use an Android tablet as an extra Windows monitor over a USB cable, with touch. 
 ## Install
 
 1. Install `USBDisplay-tablet.apk` on the tablet (Android 11 or newer).
-2. Run `USBDisplay-PC-Setup-0.4.exe` on the PC (64-bit Windows 11, admin rights) and follow the steps to pair the tablet.
+2. Run `USBDisplay-PC-Setup-0.5.exe` on the PC (64-bit Windows 11, admin rights) and follow the steps to pair the tablet.
 3. Start **USB Display** from the Start menu. Its icon next to the clock has the status, **Start with Windows** and Exit.
 
 While paired, the tablet uses the WinUSB driver on that PC, so it does not appear in File Explorer. Uninstalling is meant to restore this.
@@ -81,10 +81,6 @@ Do not run a setup file built from `develop` on a PC that should keep the stable
 - [ ] **Shortcut bar** on the tablet with buttons such as copy, paste and undo.
 - [ ] **Portrait mode:** turn the Windows screen together with the tablet.
 - [ ] **Pen support** with pressure and hover.
-
-**Finished on `develop`, for the next version**
-- [x] **Start with Windows**, an option in the tray menu.
-- [x] **Duplicate desktop** with picture and touch.
 
 ## Third-party
 
