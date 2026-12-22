@@ -33,7 +33,7 @@ static void check(HRESULT hr, const char* what) {
 }
 
 // PC -> tablet message types, then tablet -> PC.
-enum : uint8_t { CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, WIFI_KEY = 6, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13 };
+enum : uint8_t { CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, WIFI_KEY = 6, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13, WIFI_ADDRESS = 14 };
 #pragma pack(push, 1)
 struct Header { uint8_t type; uint32_t len; int64_t ts; };
 #pragma pack(pop)
@@ -43,7 +43,7 @@ struct Header { uint8_t type; uint32_t len; int64_t ts; };
 #include "autostart.h"
 #include "wifi.h"
 
-struct Options { int monitor = -1, /* -1: the virtual monitor, else the primary one */ fps = 60, mbps = 30, seconds = 0, port = 27283; bool hevc = true, synthetic = false, activity = false, retry = false, touchtest = false, viaAdb = false, wifiOnly = false; };
+struct Options { int monitor = -1, /* -1: the virtual monitor, else the primary one */ fps = 60, mbps = 30, seconds = 0, port = 27283; bool hevc = true, synthetic = false, activity = false, retry = false, touchtest = false, viaAdb = false, wifiOnly = false; int limit = 0; /* Test aid: Mbit/s that the network pretends to have. */ };
 struct Record { int64_t submit = 0, encoded = 0, sent = 0, recv = 0, decoded = 0, rendered = 0; size_t bytes = 0; };
 
 struct Link {
@@ -63,7 +63,7 @@ struct Link {
     void openAny(bool wifiOnly) {
         std::string why = "waiting for the tablet"; if (!wifiOnly) try { openUsb(); return; } catch (const std::exception& e) { why = e.what(); }
         auto st = wifi::state(); if (st.key.empty()) throw std::runtime_error(why);
-        sockaddr_in a{}; if (wifi::find(st.key, a) && air.open(a, st.key)) { viaWifi = true; alive = true; return; }
+        sockaddr_in a{}, from{}; if (wifi::find(st.key, a, from) && air.open(a, st.key, &from)) { char t[2][20]; inet_ntop(AF_INET, &a.sin_addr, t[0], 20); inet_ntop(AF_INET, &from.sin_addr, t[1], 20); printf("Wi-Fi link: %s to %s\n", t[1], t[0]); viaWifi = true; alive = true; return; }
         throw std::runtime_error(pairedPaths().empty() ? "waiting for the tablet on the cable or Wi-Fi" : why);
     }
     void stop() { alive = false; if (viaWifi) air.abort(); else if (viaUsb) usb.abort(); else shutdown(s, SD_BOTH); }
@@ -154,6 +154,14 @@ struct Session {
     UINT w = 0, h = 0; RECT rect{}; std::atomic<int> need{ 0 }, inflight{ 0 }; HANDLE wake = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     std::mutex rm; std::map<int64_t, Record> rec; int64_t bestRtt = INT64_MAX, offset = 0; std::vector<int64_t> rtts;
     std::wstring twin; // The real monitor that Windows duplicates on the tablet, if any.
+    ComPtr<ICodecAPI> codec; std::atomic<int> rate{ 0 }; int applied = 0, calm = 0, windowN = 0; int64_t windowT = 0, windowSum = 0; // Wi-Fi only: Mbit/s
+    // Lowers the picture's data rate while frames take long to arrive, and raises it again once the network has been quick for a few seconds.
+    void adapt(int64_t transit) {
+        windowSum += transit; windowN++; int64_t t = nowUs(); if (!windowT) windowT = t; if (t - windowT < 1000000 || windowN < 5) return;
+        double ms = windowSum / 1000.0 / windowN; windowSum = windowN = 0; windowT = t; int now = rate, want = now;
+        if (ms > 25) { want = std::max(5, now * 7 / 10); calm = 0; } else if (ms > 12) calm = 0; else if (++calm >= 4) { want = std::min(o.mbps, now + std::max(1, now / 4)); calm = 0; }
+        if (want != now) { rate = want; printf("frames take %.0f ms over Wi-Fi: %d Mbit/s\n", ms, want); }
+    }
     bool lost = false, linked = false; int captured = 0, skipped = 0, cursorMsgs = 0;
 
     ~Session() { CloseHandle(wake); }
@@ -207,7 +215,7 @@ struct Session {
         ComPtr<IMFAttributes> at; check(enc->GetAttributes(&at), "encoder attributes"); at->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE); at->SetUINT32(MF_LOW_LATENCY, TRUE);
         UINT tok; check(MFCreateDXGIDeviceManager(&tok, &mgr), "device manager"); check(mgr->ResetDevice(dev.Get(), tok), "ResetDevice");
         check(enc->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)mgr.Get()), "SET_D3D_MANAGER");
-        ComPtr<ICodecAPI> api; enc.As(&api);
+        ComPtr<ICodecAPI> api; enc.As(&api); codec = api; rate = applied = o.mbps;
         auto set = [&](const GUID& g, ULONG v, bool b, const char* nm) { VARIANT x; VariantInit(&x); if (b) { x.vt = VT_BOOL; x.boolVal = v ? VARIANT_TRUE : VARIANT_FALSE; } else { x.vt = VT_UI4; x.ulVal = v; } HRESULT r = api ? api->SetValue(&g, &x) : E_NOINTERFACE; if (FAILED(r)) printf("  encoder option %s not applied (0x%08X)\n", nm, (unsigned)r); };
         set(CODECAPI_AVLowLatencyMode, 1, true, "low latency"); set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR, false, "CBR");
         set(CODECAPI_AVEncCommonMeanBitRate, o.mbps * 1000000, false, "bitrate"); set(CODECAPI_AVEncMPVDefaultBPictureCount, 0, false, "no B-frames");
@@ -234,7 +242,7 @@ struct Session {
                 if (FAILED(hr)) { printf("ProcessOutput 0x%08X\n", (unsigned)hr); if (hr == MF_E_TRANSFORM_STREAM_CHANGE) { ComPtr<IMFMediaType> mt; enc->GetOutputAvailableType(0, 0, &mt); enc->SetOutputType(0, mt.Get(), 0); } continue; }
                 ComPtr<IMFSample> smp; if (own) smp = own; else smp.Attach(b.pSample);
                 LONGLONG st100 = 0; smp->GetSampleTime(&st100); int64_t ts = st100 / 10; ComPtr<IMFMediaBuffer> mb; smp->ConvertToContiguousBuffer(&mb); BYTE* p; DWORD len; mb->Lock(&p, nullptr, &len);
-                int64_t t0 = nowUs(); link.send(VIDEO, ts, p, len); int64_t t1 = nowUs(); mb->Unlock();
+                int64_t t0 = nowUs(); if (o.limit) std::this_thread::sleep_for(std::chrono::microseconds(int64_t(len) * 8 / o.limit)); link.send(VIDEO, ts, p, len); int64_t t1 = nowUs(); mb->Unlock();
                 std::lock_guard<std::mutex> l(rm); auto& r = rec[ts]; r.encoded = t0; r.sent = t1; r.bytes = len;
             }
         }
@@ -244,7 +252,8 @@ struct Session {
         Header h; int64_t v[40];
         while (link.read(&h, sizeof h) && h.len <= sizeof v && link.read(v, h.len)) {
             if (h.type == PONG) { lastPong = nowUs(); int64_t t1 = nowUs(), rtt = t1 - h.ts; std::lock_guard<std::mutex> l(rm); rtts.push_back(rtt); if (rtt < bestRtt) { bestRtt = rtt; offset = v[0] - (h.ts + t1) / 2; } }
-            else if (h.type == DECODED) { inflight--; SetEvent(wake); std::lock_guard<std::mutex> l(rm); auto& r = rec[h.ts]; r.recv = v[0]; r.decoded = v[1]; }
+            else if (h.type == DECODED) { inflight--; SetEvent(wake); std::lock_guard<std::mutex> l(rm); auto& r = rec[h.ts]; r.recv = v[0]; r.decoded = v[1]; if (link.viaWifi && r.encoded && bestRtt < INT64_MAX) adapt(r.recv - offset - r.encoded); }
+            else if (h.type == WIFI_ADDRESS && link.viaUsb) { if (h.len == 8) wifi::remember((uint32_t)v[0]); } // Lets Wi-Fi work later even when a broadcast cannot reach the tablet.
             else if (h.type == TOUCH) {
                 Contact c[10]; int n = std::min<int>(h.len / 32, 10); for (int i = 0; i < n; i++) c[i] = { (int)v[i * 4], (int)v[i * 4 + 1], (int)v[i * 4 + 2], (int)v[i * 4 + 3] };
                 if (!o.touchtest || overlay) touch.handle(c, n);
@@ -256,6 +265,7 @@ struct Session {
     }
 
     void encode(int64_t ts) {
+        if (int r = rate; r != applied) { applied = r; VARIANT x; VariantInit(&x); x.vt = VT_UI4; x.ulVal = r * 1000000; HRESULT hr = codec ? codec->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &x) : E_NOINTERFACE; if (FAILED(hr)) { static bool told = false; if (!told) printf("data rate not changed (0x%08X)\n", (unsigned)hr); told = true; } }
         auto& t = pool[next++ % pool.size()]; ComPtr<ID3D11VideoProcessorInputView> iv; ComPtr<ID3D11VideoProcessorOutputView> ov;
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC id{ 0, D3D11_VPIV_DIMENSION_TEXTURE2D, { 0, 0 } }; D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC od{ D3D11_VPOV_DIMENSION_TEXTURE2D };
         check(vdev->CreateVideoProcessorInputView(desktop.Get(), ven.Get(), &id, &iv), "input view"); check(vdev->CreateVideoProcessorOutputView(t.Get(), ven.Get(), &od, &ov), "output view");
@@ -379,7 +389,7 @@ static int program(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); timeBeginPeriod(1);
     WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION);
     bool launch = false; Options opt; for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto val = [&] { return i + 1 < argc ? atoi(argv[++i]) : 0; };
-        if (a == "--monitor-test") return vmon::test(); else if (a == "--wifi-only") opt.wifiOnly = true; else if (a == "--wifi-code") { wifi::State st; st.code = argv[++i]; st.key = wifi::keyFromCode(st.code); wifi::g_state = st; } else if (a == "--launch") launch = true; else if (a == "--monitor") opt.monitor = val(); else if (a == "--fps") opt.fps = val(); else if (a == "--mbps") opt.mbps = val(); else if (a == "--seconds") opt.seconds = val(); else if (a == "--port") opt.port = val(); else if (a == "--h264") opt.hevc = false; else if (a == "--touchtest") opt.touchtest = true; else if (a == "--adb") opt.viaAdb = true; else if (a == "--retry") opt.retry = true; else if (a == "--activity") opt.activity = true; else if (a == "--synthetic") opt.synthetic = true; else { printf("unknown option %s\n", a.c_str()); return 2; } }
+        if (a == "--monitor-test") return vmon::test(); else if (a == "--wifi-only") opt.wifiOnly = true; else if (a == "--limit") opt.limit = val(); else if (a == "--wifi-address") { in_addr x{}; inet_pton(AF_INET, argv[++i], &x); wifi::remember(x.s_addr); } else if (a == "--wifi-code") { wifi::State st; st.code = argv[++i]; st.key = wifi::keyFromCode(st.code); wifi::g_state = st; } else if (a == "--launch") launch = true; else if (a == "--monitor") opt.monitor = val(); else if (a == "--fps") opt.fps = val(); else if (a == "--mbps") opt.mbps = val(); else if (a == "--seconds") opt.seconds = val(); else if (a == "--port") opt.port = val(); else if (a == "--h264") opt.hevc = false; else if (a == "--touchtest") opt.touchtest = true; else if (a == "--adb") opt.viaAdb = true; else if (a == "--retry") opt.retry = true; else if (a == "--activity") opt.activity = true; else if (a == "--synthetic") opt.synthetic = true; else { printf("unknown option %s\n", a.c_str()); return 2; } }
     // Display changes, the lock screen and unplugging all end a session, so keep reconnecting unless this is a timed test.
     std::string last; bool opened = false; int64_t seen = nowUs(); // When the tablet was last connected.
     for (;;) {

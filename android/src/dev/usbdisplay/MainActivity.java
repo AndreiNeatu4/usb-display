@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "UsbDisplay";
-    static final int CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, WIFI_KEY = 6, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13;
+    static final int CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, WIFI_KEY = 6, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13, WIFI_ADDRESS = 14;
     static final int SHELL_UID = 2000;
     FrameLayout root; SurfaceView video; CursorView cursor; TextView status; LinearLayout waiting; Button wifiButton;
     volatile Surface surface; volatile int vw = 2560, vh = 1440; 
@@ -64,6 +64,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     WifiLink wifi; WifiManager.WifiLock awake; volatile List<byte[]> wifiKeys = new ArrayList<>(); final Object oneSession = new Object();
     int wifiPort() { return getPackageName().endsWith(".dev") ? 27286 : 27284; } // Must match pc/wifi.h.
     void loadKeys() { List<byte[]> l = new ArrayList<>(); for (String h : getSharedPreferences("wifi", 0).getString("keys", "").split(",")) if (h.length() == 64) l.add(new java.math.BigInteger("01" + h, 16).toByteArray()); List<byte[]> r = new ArrayList<>(); for (byte[] k : l) r.add(Arrays.copyOfRange(k, 1, 33)); wifiKeys = r; }
+    /** This tablet's IPv4 address on Wi-Fi in network byte order, or 0. */
+    static long wifiAddress() {
+        try { for (java.net.NetworkInterface n : Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) if (n.isUp() && n.getName().startsWith("wlan")) for (java.net.InetAddress a : Collections.list(n.getInetAddresses())) if (a instanceof java.net.Inet4Address) return ByteBuffer.wrap(a.getAddress()).order(ByteOrder.LITTLE_ENDIAN).getInt() & 0xffffffffL; } catch (IOException e) { }
+        return 0;
+    }
     /** Remembers the PCs that were paired last, newest first. */
     void addKey(byte[] key) {
         for (byte[] k : wifiKeys) if (Arrays.equals(k, key)) return; StringBuilder s = new StringBuilder(); List<byte[]> all = new ArrayList<>(); all.add(key); all.addAll(wifiKeys);
@@ -220,7 +225,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                     switch (type) {
                         case PING: send(PONG, ts, System.nanoTime() / 1000); break;
                         case CONFIG: configure(d.getInt(), d.getInt(), d.getInt() == 1, d.getInt()); break;
-                        case WIFI_KEY: if (cable && len == 32) addKey(Arrays.copyOf(buf, 32)); break; // Only ever accepted through the cable.
+                        case WIFI_KEY: if (cable && len == 32) { addKey(Arrays.copyOf(buf, 32)); long a = wifiAddress(); if (a != 0) send(WIFI_ADDRESS, ts, a); } break; // Only ever accepted through the cable.
                         case VIDEO:
                             received.put(ts, System.nanoTime() / 1000); int i = codec.dequeueInputBuffer(1000000); if (i < 0) throw new IOException("decoder stalled");
                             codec.getInputBuffer(i).put(buf, 0, len); codec.queueInputBuffer(i, 0, len, ts, 0); break;

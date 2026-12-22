@@ -53,8 +53,8 @@ struct Pipe {
     bool all(const void* d, size_t n) { auto* p = (const char*)d; while (n) { int k = ::send(s, p, (int)std::min<size_t>(n, 1 << 20), 0); if (k <= 0) return false; p += k; n -= k; } return true; }
     bool get(void* d, size_t n) { auto* p = (char*)d; while (n) { int k = recv(s, p, (int)std::min<size_t>(n, 1 << 20), 0); if (k <= 0) return false; p += k; n -= k; } return true; }
     // Returns false if the tablet cannot be reached; throws if it is reachable but cannot prove that it knows the key.
-    bool open(sockaddr_in a, const Bytes& key) {
-        close(); pos = lim = 0; s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); int one = 1, big = 256 * 1024; DWORD ms = 3000; u_long nb = 1; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char*)&one, sizeof one); setsockopt(s, SOL_SOCKET, SO_SNDBUF, (char*)&big, sizeof big);
+    bool open(sockaddr_in a, const Bytes& key, const sockaddr_in* from = nullptr) {
+        close(); pos = lim = 0; s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); if (from) bind(s, (sockaddr*)from, sizeof *from); int one = 1, big = 256 * 1024; DWORD ms = 3000; u_long nb = 1; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char*)&one, sizeof one); setsockopt(s, SOL_SOCKET, SO_SNDBUF, (char*)&big, sizeof big);
         ioctlsocket(s, FIONBIO, &nb); connect(s, (sockaddr*)&a, sizeof a); fd_set w, e; FD_ZERO(&w); FD_SET(s, &w); e = w; timeval t{ 1, 500000 }; if (select(0, nullptr, &w, &e, &t) <= 0 || !FD_ISSET(s, &w)) { close(); return false; }
         nb = 0; ioctlsocket(s, FIONBIO, &nb); setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char*)&ms, sizeof ms); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char*)&ms, sizeof ms); sockaddr_in me{}; int len = sizeof me; getsockname(s, (sockaddr*)&me, &len); local = me.sin_addr;
         struct Keys { BCRYPT_KEY_HANDLE mine = nullptr, theirs = nullptr; BCRYPT_SECRET_HANDLE z = nullptr; ~Keys() { if (z) BCryptDestroySecret(z); if (theirs) BCryptDestroyKey(theirs); if (mine) BCryptDestroyKey(mine); } } k;
@@ -82,9 +82,14 @@ struct Pipe {
     }
 };
 
+// Addresses where the tablet was reached before, newest first. A router may keep cable and Wi-Fi devices in separate ranges, where a broadcast does not arrive.
+inline std::vector<uint32_t> known() { std::vector<uint32_t> v(4); DWORD n = 16; if (RegGetValueW(HKEY_CURRENT_USER, vmon::KEY, L"WifiSeen", RRF_RT_REG_BINARY, nullptr, v.data(), &n)) n = 0; v.resize(n / 4); return v; }
+inline void remember(uint32_t a) { auto v = known(); if (!a || (!v.empty() && v[0] == a)) return; v.erase(std::remove(v.begin(), v.end(), a), v.end()); v.insert(v.begin(), a); if (v.size() > 4) v.resize(4); RegSetKeyValueW(HKEY_CURRENT_USER, vmon::KEY, L"WifiSeen", REG_BINARY, v.data(), (DWORD)v.size() * 4); }
+
 // Asks on every local network whether the paired tablet is there. The answer proves that it knows the key; nothing else replies.
-inline bool find(const Bytes& key, sockaddr_in& out, int ms = 500) {
-    static in_addr last{}; Bytes nonce = random(16), probe = cat({ bytes(MAGIC, 8), nonce, mac(key, "probe", nonce) }), want = cat({ bytes(MAGIC, 8), mac(key, "here", nonce) }); std::vector<SOCKET> socks; std::vector<NET_IFINDEX> wireless;
+// If the tablet answers through both, this PC's network cable is preferred over its Wi-Fi, because then the picture crosses the air only once.
+inline bool find(const Bytes& key, sockaddr_in& out, sockaddr_in& from, int ms = 600) {
+    auto seen = known(); std::vector<sockaddr_in> own; std::vector<bool> cable; Bytes nonce = random(16), probe = cat({ bytes(MAGIC, 8), nonce, mac(key, "probe", nonce) }), want = cat({ bytes(MAGIC, 8), mac(key, "here", nonce) }); std::vector<SOCKET> socks; std::vector<NET_IFINDEX> wireless;
     struct Close { std::vector<SOCKET>& s; ~Close() { for (auto x : s) closesocket(x); } } closer{ socks }; ULONG size = 32768; std::vector<BYTE> b(size); auto* first = (IP_ADAPTER_ADDRESSES*)b.data(); const ULONG f = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     ULONG r = GetAdaptersAddresses(AF_INET, f, nullptr, first, &size); if (r == ERROR_BUFFER_OVERFLOW) { b.resize(size); first = (IP_ADAPTER_ADDRESSES*)b.data(); r = GetAdaptersAddresses(AF_INET, f, nullptr, first, &size); } if (r) return false;
     PMIB_IPNET_TABLE2 table = nullptr; GetIpNetTable2(AF_INET, &table);
@@ -92,19 +97,23 @@ inline bool find(const Bytes& key, sockaddr_in& out, int ms = 500) {
         if (a->OperStatus != IfOperStatusUp || (a->IfType != IF_TYPE_IEEE80211 && a->IfType != IF_TYPE_ETHERNET_CSMACD)) continue;
         for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
             sockaddr_in me = *(sockaddr_in*)u->Address.lpSockaddr; uint32_t ip = ntohl(me.sin_addr.s_addr), mask = u->OnLinkPrefixLength ? ~0u << (32 - u->OnLinkPrefixLength) : 0; if ((ip >> 16) == 0xA9FE || u->OnLinkPrefixLength > 30) continue;
-            SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); int one = 1; setsockopt(s, SOL_SOCKET, SO_BROADCAST, (char*)&one, sizeof one); me.sin_port = 0; if (bind(s, (sockaddr*)&me, sizeof me)) { closesocket(s); continue; } socks.push_back(s);
+            SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); int one = 1; setsockopt(s, SOL_SOCKET, SO_BROADCAST, (char*)&one, sizeof one); me.sin_port = 0; if (bind(s, (sockaddr*)&me, sizeof me)) { closesocket(s); continue; } socks.push_back(s); own.push_back(me); cable.push_back(a->IfType == IF_TYPE_ETHERNET_CSMACD);
             auto ask = [&](uint32_t to) { sockaddr_in d{}; d.sin_family = AF_INET; d.sin_port = htons(PORT); d.sin_addr.s_addr = to; sendto(s, (char*)probe.data(), (int)probe.size(), 0, (sockaddr*)&d, sizeof d); };
-            ask(htonl(ip | ~mask)); if (last.s_addr && ((ntohl(last.s_addr) ^ ip) & mask) == 0) ask(last.s_addr);
+            ask(htonl(ip | ~mask)); for (auto x : seen) ask(x);
             // Wi-Fi often drops broadcasts, so also ask the devices already known on this PC's own wireless network.
             if (table && a->IfType == IF_TYPE_IEEE80211) for (ULONG i = 0; i < table->NumEntries; i++) { auto& n = table->Table[i]; uint32_t x = ntohl(n.Address.Ipv4.sin_addr.s_addr); if (n.InterfaceIndex == a->IfIndex && ((x ^ ip) & mask) == 0 && x != ip && x != (ip | ~mask)) ask(htonl(x)); }
         }
     }
     if (table) FreeMibTable(table); if (socks.empty()) return false;
-    for (ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end;) {
+    bool found = false; for (ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end;) {
         fd_set rd; FD_ZERO(&rd); for (auto s : socks) if (rd.fd_count < FD_SETSIZE) FD_SET(s, &rd); timeval t{ 0, 50000 }; if (select(0, &rd, nullptr, nullptr, &t) <= 0) continue;
-        for (auto s : socks) if (FD_ISSET(s, &rd)) { char m[256]; sockaddr_in from{}; int fl = sizeof from, n = recvfrom(s, m, sizeof m, 0, (sockaddr*)&from, &fl); if (n == (int)want.size() && same((uint8_t*)m, want.data(), n)) { out = from; out.sin_port = htons(PORT); last = from.sin_addr; return true; } }
+        for (size_t i = 0; i < socks.size(); i++) if (FD_ISSET(socks[i], &rd)) {
+            char m[256]; sockaddr_in src{}; int fl = sizeof src, n = recvfrom(socks[i], m, sizeof m, 0, (sockaddr*)&src, &fl); if (n != (int)want.size() || !same((uint8_t*)m, want.data(), n) || (found && !cable[i])) continue;
+            out = src; out.sin_port = htons(PORT); from = own[i]; if (cable[i]) { remember(src.sin_addr.s_addr); return true; }
+            found = true; end = std::min(end, GetTickCount64() + 250); // Give the cable a moment to answer too.
+        }
     }
-    return false;
+    if (found) remember(out.sin_addr.s_addr); return found;
 }
 
 // ---- Settings: a stored code means that Wi-Fi is on. It is typed on the tablet once, or its key is sent through the cable.

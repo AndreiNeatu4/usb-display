@@ -44,6 +44,7 @@ This is done once per tablet. After that they find each other, without addresses
 
 - Both sides prove that they know the code, every session uses new keys, and everything is encrypted (ECDH P-256, AES-256-GCM). Other devices get no answer.
 - Windows searches for other networks once a minute, which can freeze the picture for seconds. USB Display pauses that search while it streams over the PC's own Wi-Fi, and turns it back on afterwards.
+- If the PC can reach the tablet through its network cable, it uses that instead of its own Wi-Fi, so the picture crosses the air only once. On slow Wi-Fi it lowers the picture's data rate. Both are new and not yet tested with a tablet.
 - Turning Wi-Fi off in the menu deletes the code and unpairs every tablet.
 
 ## Build
