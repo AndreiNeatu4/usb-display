@@ -68,7 +68,6 @@ Do not run a setup file built from `develop` on a PC that should keep the stable
 ## To do
 
 - [ ] **Graphics chip choice:** pick the right chip on PCs with a graphics card and CPU video output, and fall back to another if it fails.
-- [ ] **Mode switch** in the tray menu: extend, duplicate or tablet off.
 - [ ] **Quality setting:** sharp, balanced or smooth.
 - [ ] **Problem report** in the tray menu that saves the logs and PC details in one file.
 - [ ] **Touchpad mode, shortcut bar, portrait mode and pen support.**
