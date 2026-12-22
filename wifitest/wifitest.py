@@ -46,7 +46,13 @@ def video(mbps, secs, fps=60):
         except OSError as e: print("  connection stalled:", e); break
     th.join(); secs2 = now() - start; stats(f"video {mbps} Mbit/s, frame sent and confirmed", n, got); print(f"  delivered {len(got) * size * 8 / secs2 / 1e6:.1f} Mbit/s")
 
-lock(0); time.sleep(1); print(info()); udp("small messages, normal Wi-Fi", 8 * scale, .025)
-lock(1); time.sleep(2 * scale); print(info()); udp("small messages, Wi-Fi kept awake", 8 * scale, .025); udp("frequent messages, Wi-Fi kept awake", 6 * scale, .008)
-video(15, 7 * scale)
-t = threading.Thread(target=udp, args=("  small messages during 30 Mbit/s video", 9 * scale, .025)); t.start(); video(30, 9 * scale); t.join(); print(info()); lock(0); c.close()
+def under(mbps, secs):
+    t = threading.Thread(target=udp, args=(f"  small messages during {mbps} Mbit/s video", secs, .025)); t.start(); video(mbps, secs); t.join(); info()
+
+# info() between the parts also keeps the connection from timing out on the tablet after 10 quiet seconds.
+if "video" not in sys.argv:
+    lock(0); time.sleep(1); print(info()); udp("small messages, normal Wi-Fi", 8 * scale, .025); info()
+    lock(1); time.sleep(2 * scale); print(info()); udp("small messages, Wi-Fi kept awake", 8 * scale, .025); info(); udp("frequent messages, Wi-Fi kept awake", 6 * scale, .008); info()
+else: lock(1); time.sleep(1); print(info())
+under(15, 8 * scale); under(30, 20 * scale); under(60, 8 * scale)
+lock(0); print("without keeping Wi-Fi awake:"); under(30, 8 * scale); print(info()); c.close()
