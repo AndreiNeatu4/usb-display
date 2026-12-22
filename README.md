@@ -1,0 +1,55 @@
+# USB Display
+
+Use an Android tablet as an extra Windows monitor over a USB cable, with touch. It needs no network and no USB debugging.
+
+- The extra monitor exists only while the tablet is connected. When it is unplugged, Windows moves the windows back to the other screens.
+- HEVC video is encoded by the graphics chip. The cursor is sent separately so it stays responsive.
+
+## Install
+
+1. Install `USBDisplay-tablet.apk` on the tablet (Android 11 or newer).
+2. Run `USBDisplay-PC-Setup-0.4.exe` on the PC (64-bit Windows 11, admin rights) and follow the steps to pair the tablet.
+3. Start **USB Display** from the Start menu. Its icon next to the clock has the status and Exit.
+
+While paired, the tablet uses the WinUSB driver on that PC, so it does not appear in File Explorer. Uninstalling is meant to restore this.
+
+## How it works
+
+| Folder | Contents |
+|---|---|
+| `pc/` | Tray app: screen capture, encoding, USB link, touch input, monitor switching |
+| `android/` | Tablet app: decoding, cursor overlay, touch |
+| `helper/` | Windows service that only enables or disables the virtual monitor |
+| `setup/` | Single-file installer and uninstaller |
+| `driver/` | Virtual Display Driver and its settings |
+
+The PC switches the tablet to Android Open Accessory mode and talks to it through WinUSB.
+
+## Build
+
+PC parts need Visual Studio with the C++ desktop tools and a Windows SDK. The tablet app needs a JDK, Android platform 36 and build-tools 36, but no Gradle. `android/build.sh` runs in Git Bash and expects this layout in `../toolchain` next to the project, or wherever `TOOLCHAIN` points (an absolute path):
+
+```
+toolchain/jdk/<jdk folder>/
+toolchain/bt/android-16/                      build-tools
+toolchain/platform/android-36/android.jar
+```
+
+Build in this order, because setup packs the others. The results are in `dist/`.
+
+```
+bash android/build.sh
+pc\build.bat
+helper\build.bat
+setup\build.bat
+```
+
+The first Android build creates `android/debug.keystore`, which git ignores. Keep a private backup: an APK signed with another key cannot update an installed app.
+
+## Not tested yet
+
+Other PCs and tablets, laptops with two graphics chips, the uninstaller, and long sessions.
+
+## Third-party
+
+`driver/package/` contains the unmodified [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 26.12.3, MIT license (see `driver/package/LICENSE.txt`).

@@ -1,0 +1,7 @@
+101 RCDATA "..\\pc\\out\\USBDisplay.tray.exe"
+102 RCDATA "..\\android\\out\\usbdisplay.apk"
+103 RCDATA "..\\driver\\package\\MttVDD.inf"
+104 RCDATA "..\\driver\\package\\MttVDD.cat"
+105 RCDATA "..\\driver\\package\\MttVDD.dll"
+106 RCDATA "..\\driver\\vdd_settings.xml"
+107 RCDATA "..\\helper\\out\\USBDisplayHelper.exe"
