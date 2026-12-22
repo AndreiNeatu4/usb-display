@@ -40,6 +40,7 @@ struct Header { uint8_t type; uint32_t len; int64_t ts; };
 
 #include "usb.h"
 #include "monitor.h"
+#include "autostart.h"
 
 struct Options { int monitor = -1, /* -1: the virtual monitor, else the primary one */ fps = 60, mbps = 30, seconds = 0, port = 27283; bool hevc = true, synthetic = false, activity = false, retry = false, touchtest = false, viaAdb = false; };
 struct Record { int64_t submit = 0, encoded = 0, sent = 0, recv = 0, decoded = 0, rendered = 0; size_t bytes = 0; };
@@ -143,19 +144,20 @@ struct Session {
     ComPtr<IMFTransform> enc; ComPtr<IMFMediaEventGenerator> events; ComPtr<IMFDXGIDeviceManager> mgr;
     UINT w = 0, h = 0; RECT rect{}; std::atomic<int> need{ 0 }, inflight{ 0 }; HANDLE wake = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     std::mutex rm; std::map<int64_t, Record> rec; int64_t bestRtt = INT64_MAX, offset = 0; std::vector<int64_t> rtts;
+    std::wstring twin; // The real monitor that Windows duplicates on the tablet, if any.
     bool lost = false, linked = false; int captured = 0, skipped = 0, cursorMsgs = 0;
 
     ~Session() { CloseHandle(wake); }
 
     void initDevice() {
         ComPtr<IDXGIFactory1> f; check(CreateDXGIFactory1(IID_PPV_ARGS(&f)), "CreateDXGIFactory1");
-        ComPtr<IDXGIAdapter1> a, pick; int idx = 0, chosen = -1; bool foundVirtual = false;
+        ComPtr<IDXGIAdapter1> a, pick; int idx = 0, chosen = -1; bool foundVirtual = false; if (o.monitor < 0) twin = vmon::partner();
         for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++) {
             DXGI_ADAPTER_DESC1 ad; a->GetDesc1(&ad); ComPtr<IDXGIOutput> out;
             for (UINT j = 0; a->EnumOutputs(j, &out) != DXGI_ERROR_NOT_FOUND; j++) {
                 DXGI_OUTPUT_DESC d; out->GetDesc(&d);
-                bool virt = isVirtual(d.DeviceName), prim = !d.DesktopCoordinates.left && !d.DesktopCoordinates.top;
-                printf("monitor %d: %ls%s (%ldx%ld)\n", idx, d.DeviceName, virt ? " virtual" : prim ? " primary" : "", d.DesktopCoordinates.right - d.DesktopCoordinates.left, d.DesktopCoordinates.bottom - d.DesktopCoordinates.top);
+                bool virt = twin.empty() ? isVirtual(d.DeviceName) : twin == d.DeviceName, prim = !d.DesktopCoordinates.left && !d.DesktopCoordinates.top;
+                printf("monitor %d: %ls%s (%ldx%ld)\n", idx, d.DeviceName, virt ? twin.empty() ? " virtual" : " duplicated on the tablet" : prim ? " primary" : "", d.DesktopCoordinates.right - d.DesktopCoordinates.left, d.DesktopCoordinates.bottom - d.DesktopCoordinates.top);
                 bool take = o.monitor >= 0 ? idx == o.monitor : (virt && !foundVirtual) || (prim && !foundVirtual); foundVirtual |= virt; idx++;
                 if (take) { chosen = idx - 1; pick = a; output.Reset(); check(out.As(&output), "IDXGIOutput1"); rect = d.DesktopCoordinates; }
             }
@@ -284,7 +286,7 @@ struct Session {
         setStatus("connected"); std::thread te([this] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); encoderLoop(); }), tr([this] { receiveLoop(); });
         touch.open(rect);
         std::thread ta; if (o.touchtest) ta = std::thread([this] { touchWindow(link.alive, overlay); }); else if (o.activity) ta = std::thread([this] { activityWindow(rect, link.alive); });
-        int64_t start = nowUs(), lastPing = 0, lastTouch = 0, pinchStep = 0, frameTs = 0, nextSynth = start; int n = 0; bool dirty = false; std::vector<BYTE> shape;
+        int64_t start = nowUs(), lastPing = 0, lastTouch = 0, lastMode = start, pinchStep = 0, frameTs = 0, nextSynth = start; int n = 0; bool dirty = false; std::vector<BYTE> shape;
         try {
             while (link.alive && (!o.seconds || nowUs() - start < o.seconds * 1000000LL)) {
                 if (nowUs() - lastPing > 100000) {
@@ -293,6 +295,8 @@ struct Session {
                     if (!o.seconds) { std::lock_guard<std::mutex> l(rm); while (rec.size() > 600) rec.erase(rec.begin()); if (rtts.size() > 1000) rtts.clear(); if (touchLag.size() > 1000) touchLag.clear(); }
                 }
                 if (nowUs() - lastPong > 3000000) throw std::runtime_error("the tablet stopped answering");
+                // Leaving duplicate mode does not disturb the real monitor's capture, so it has to be noticed here.
+                if (!twin.empty() && nowUs() - lastMode > 1000000) { lastMode = nowUs(); if (vmon::partner() != twin) throw std::runtime_error("the display changed"); }
                 if (nowUs() - lastTouch > 40000) { lastTouch = nowUs(); touch.keepAlive(); }
                 if (o.touchtest && overlay && nowUs() - start > 6000000 + pinchStep * 16000 && pinchStep <= 30) { // Two-finger spread, fed through the same path as real touches.
                     int a = pinchStep == 0 ? 0 : pinchStep == 30 ? 2 : 1, k = (int)pinchStep * 500; Contact c[2] = { { 0, a, 30000 - k, 32768 }, { 1, a, 35000 + k, 32768 } }; if (!a) printf("two-finger test\n"); touch.handle(c, 2); pinchStep++;
@@ -341,7 +345,21 @@ static void adb(const wchar_t* args, const char* what) {
 
 static void setStatus(const std::string&);
 
+#ifdef DEV
+#define APP_NAME L"USB Display Dev"
+#define TRAY_ID L"UsbDisplayTrayDev"
+// Both versions need the same tablet and virtual monitor, so a development build waits its turn.
+static bool installedVersionRuns() { return FindWindowW(L"UsbDisplayTray", nullptr) != nullptr; }
+#else
+#define APP_NAME L"USB Display"
+#define TRAY_ID L"UsbDisplayTray"
+#endif
+
 static int program(int argc, char** argv) {
+#ifdef DEV
+    if (argc > 1 && !strcmp(argv[1], "--autostart-test")) return autostart::test();
+    if (installedVersionRuns()) { printf("The installed USB Display is running. Exit it from its icon next to the clock first.\n"); return 2; }
+#endif
     setvbuf(stdout, nullptr, _IONBF, 0); LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_freq = f.QuadPart;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); timeBeginPeriod(1);
     WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION);
@@ -371,7 +389,7 @@ static int program(int argc, char** argv) {
 #ifdef TRAY
 static HWND g_tray; static NOTIFYICONDATAW g_icon{};
 static void setStatus(const std::string& t) {
-    static std::string shown; if (t == shown) return; shown = t; printf("status: %s\n", t.c_str()); std::wstring w = L"USB Display: " + std::wstring(t.begin(), t.end()); wcsncpy_s(g_icon.szTip, w.c_str(), _TRUNCATE);
+    static std::string shown; if (t == shown) return; shown = t; printf("status: %s\n", t.c_str()); std::wstring w = APP_NAME L": " + std::wstring(t.begin(), t.end()); wcsncpy_s(g_icon.szTip, w.c_str(), _TRUNCATE);
     if (g_tray) { g_icon.uFlags = NIF_TIP; Shell_NotifyIconW(NIM_MODIFY, &g_icon); }
 }
 static LRESULT CALLBACK trayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -379,24 +397,27 @@ static LRESULT CALLBACK trayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == created) { g_icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; Shell_NotifyIconW(NIM_ADD, &g_icon); return 0; }
     if (m == WM_APP && (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_LBUTTONUP)) {
         HMENU menu = CreatePopupMenu(); AppendMenuW(menu, MF_GRAYED, 0, g_icon.szTip); AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, 0, 2, L"Display settings"); AppendMenuW(menu, 0, 1, L"Exit"); POINT p; GetCursorPos(&p); SetForegroundWindow(h);
+        bool startup = autostart::enabled(APP_NAME); AppendMenuW(menu, startup ? MF_CHECKED : 0, 3, L"Start with Windows"); AppendMenuW(menu, 0, 2, L"Display settings"); AppendMenuW(menu, 0, 1, L"Exit"); POINT p; GetCursorPos(&p); SetForegroundWindow(h);
         int c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(menu);
-        if (c == 1) DestroyWindow(h); else if (c == 2) ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL); return 0;
+        if (c == 1) DestroyWindow(h); else if (c == 3) { if (!autostart::set(APP_NAME, !startup)) MessageBoxW(h, L"Windows did not allow changing this setting.", APP_NAME, MB_OK | MB_ICONWARNING); } else if (c == 2) ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL); return 0;
     }
     if (m == WM_DESTROY) { Shell_NotifyIconW(NIM_DELETE, &g_icon); vmon::off(true); PostQuitMessage(0); return 0; }
     if (m == WM_ENDSESSION && w) { vmon::off(true); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
-    CreateMutexW(nullptr, FALSE, L"Local\\UsbDisplayTray"); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
-    wchar_t dir[MAX_PATH]; ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\USB Display", dir, MAX_PATH); CreateDirectoryW(dir, nullptr);
+#ifdef DEV
+    if (installedVersionRuns()) { MessageBoxW(nullptr, L"The installed USB Display is running. Exit it from its icon next to the clock first, then replug the tablet.", APP_NAME, MB_OK | MB_ICONINFORMATION); return 2; }
+#endif
+    CreateMutexW(nullptr, FALSE, L"Local\\" TRAY_ID); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    wchar_t dir[MAX_PATH]; ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\" APP_NAME, dir, MAX_PATH); CreateDirectoryW(dir, nullptr);
     
 #pragma warning(suppress : 4996) // The _s variant locks the log against readers.
     _wfreopen((std::wstring(dir) + L"\\log.txt").c_str(), L"w", stdout);
-    WNDCLASSW c{}; c.lpfnWndProc = trayProc; c.hInstance = inst; c.lpszClassName = L"UsbDisplayTray"; RegisterClassW(&c); g_tray = CreateWindowW(c.lpszClassName, L"USB Display", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    WNDCLASSW c{}; c.lpfnWndProc = trayProc; c.hInstance = inst; c.lpszClassName = TRAY_ID; RegisterClassW(&c); g_tray = CreateWindowW(c.lpszClassName, APP_NAME, 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     g_icon.cbSize = sizeof g_icon; g_icon.hWnd = g_tray; g_icon.uID = 1; g_icon.uCallbackMessage = WM_APP; g_icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_icon.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); if (!g_icon.hIcon) g_icon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
-    wcscpy_s(g_icon.szTip, L"USB Display: starting"); Shell_NotifyIconW(NIM_ADD, &g_icon);
+    wcscpy_s(g_icon.szTip, APP_NAME L": starting"); Shell_NotifyIconW(NIM_ADD, &g_icon);
     std::thread([] { program(__argc, __argv); }).detach();
     MSG m; while (GetMessage(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessage(&m); } ExitProcess(0);
 }

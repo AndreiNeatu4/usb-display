@@ -7,14 +7,15 @@ Use an Android tablet as an extra Windows monitor over a USB cable, with touch. 
   - **Scroll:** swipe up or down on a page.
   - **Move around:** drag with two fingers, for example on a zoomed page or a map.
   - Windows handles these gestures, so they work in apps that support touch, such as web browsers.
+- **Duplicate desktop:** if Windows duplicates the tablet with another monitor, the tablet shows that monitor, and its touchscreen controls it.
 - The extra monitor exists only while the tablet is connected. When it is unplugged, Windows moves the windows back to the other screens.
 - HEVC video is encoded by the graphics chip. The cursor is sent separately so it stays responsive.
 
 ## Install
 
 1. Install `USBDisplay-tablet.apk` on the tablet (Android 11 or newer).
-2. Run `USBDisplay-PC-Setup-0.4.exe` on the PC (64-bit Windows 11, admin rights) and follow the steps to pair the tablet.
-3. Start **USB Display** from the Start menu. Its icon next to the clock has the status and Exit.
+2. Run `USBDisplay-PC-Setup-0.5.exe` on the PC (64-bit Windows 11, admin rights) and follow the steps to pair the tablet.
+3. Start **USB Display** from the Start menu. Its icon next to the clock has the status, **Start with Windows** and Exit.
 
 While paired, the tablet uses the WinUSB driver on that PC, so it does not appear in File Explorer. Uninstalling is meant to restore this.
 
@@ -51,6 +52,18 @@ setup\build.bat
 
 The first Android build creates `android/debug.keystore`, which git ignores. Keep a private backup: an APK signed with another key cannot update an installed app.
 
+## Development
+
+`main` is the stable version. New work happens on `develop`.
+
+Development builds do not replace an installed USB Display: they have their own tablet app (**USB Display Dev**), log (`%LOCALAPPDATA%\USB Display Dev`) and settings. They share the tablet, virtual monitor and helper service with the installed version, so only one can run at a time.
+
+1. Run `bash android/build.sh dev` and `pc\build.bat`, then install `dist/USBDisplay-tablet-dev.apk` on the tablet.
+2. Exit the installed USB Display and replug the tablet.
+3. Run `pc\out\USBDisplay-dev.exe`, or `pc\out\devconsole.exe` to see the log in a terminal.
+
+Do not run a setup file built from `develop` on a PC that should keep the stable version, because setup replaces it.
+
 ## Testing
 
 - **Tested:** the PC setup file also works on a second PC.
@@ -68,10 +81,6 @@ The first Android build creates `android/debug.keystore`, which git ignores. Kee
 - [ ] **Shortcut bar** on the tablet with buttons such as copy, paste and undo.
 - [ ] **Portrait mode:** turn the Windows screen together with the tablet.
 - [ ] **Pen support** with pressure and hover.
-
-**Finished on `develop`, for the next version**
-- [x] **Start with Windows**, an option in the tray menu.
-- [x] **Duplicate desktop** with picture and touch.
 
 ## Third-party
 

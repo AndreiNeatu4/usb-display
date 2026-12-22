@@ -14,7 +14,12 @@ static const GUID OUR_GUID = { 0x6d1c4c1e, 0x3b0a, 0x4f57, { 0x9a, 0x52, 0x7e, 0
 static const wchar_t OUR_GUID_TEXT[] = L"{6D1C4C1E-3B0A-4F57-9A52-7E1D8C35B240}";
 static const GUID WINUSB_GUID = { 0xdee824ef, 0x729b, 0x4a0e, { 0x9c, 0x14, 0xb7, 0x11, 0x7d, 0x33, 0xa8, 0x17 } };
 static const wchar_t TABLETS_KEY[] = L"Software\\USB Display\\Tablets"; // Value names are the instance ids that setup paired.
-static const char* const AOA_STRINGS[6] = { "UsbDisplay", "UsbDisplay PC", "Second screen over USB", "1", "", "1" }; // Must match res/xml/accessory.xml.
+#ifdef DEV // Development builds pair with the "USB Display Dev" tablet app, so they never touch the installed version.
+#define AOA_MAKER "UsbDisplayDev"
+#else
+#define AOA_MAKER "UsbDisplay"
+#endif
+static const char* const AOA_STRINGS[6] = { AOA_MAKER, "UsbDisplay PC", "Second screen over USB", "1", "", "1" }; // Must match res/xml/accessory.xml.
 static const uint8_t HELLO_MAGIC[16] = { 0x9e, 0x41, 0xd7, 0x0c, 0x5b, 0xf2, 0x68, 0xa3, 0x17, 0xce, 0x84, 0x3d, 0xb0, 0x76, 0xe9, 0x2a };
 enum : uint8_t { HELLO_ACK = 20 };
 
