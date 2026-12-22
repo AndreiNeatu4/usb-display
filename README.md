@@ -46,9 +46,10 @@ setup\build.bat
 
 The first Android build creates `android/debug.keystore`, which git ignores. Keep a private backup: an APK signed with another key cannot update an installed app.
 
-## Not tested yet
+## Testing
 
-Other PCs and tablets, laptops with two graphics chips, the uninstaller, and long sessions.
+- **Tested:** the PC setup file also works on a second PC.
+- **Not tested yet:** PCs that have both a graphics card and video output from the CPU (integrated graphics), other tablets, the uninstaller, and long sessions.
 
 ## Third-party
 
