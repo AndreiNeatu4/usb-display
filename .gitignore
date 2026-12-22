@@ -4,3 +4,4 @@ dist/
 *.log
 # Signing key: keep a private backup. Updates signed with another key cannot install over the existing app.
 *.keystore
+toolchain/

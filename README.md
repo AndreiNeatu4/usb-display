@@ -27,7 +27,7 @@ The PC switches the tablet to Android Open Accessory mode and talks to it throug
 
 ## Build
 
-PC parts need Visual Studio with the C++ desktop tools and a Windows SDK. The tablet app needs a JDK, Android platform 36 and build-tools 36, but no Gradle. `android/build.sh` runs in Git Bash and expects this layout in `../toolchain` next to the project, or wherever `TOOLCHAIN` points (an absolute path):
+PC parts need Visual Studio with the C++ desktop tools and a Windows SDK. The tablet app needs a JDK, Android platform 36 and build-tools 36, but no Gradle. `android/build.sh` runs in Git Bash and expects this layout in the project folder (git ignores it), or wherever `TOOLCHAIN` points (an absolute path without spaces):
 
 ```
 toolchain/jdk/<jdk folder>/

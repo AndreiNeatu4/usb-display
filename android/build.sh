@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds and signs the APK with the unpacked SDK tools; no Gradle needed.
 set -e
-cd "$(dirname "$0")"; T=${TOOLCHAIN:-../../toolchain}; BT=$T/bt/android-16; JAR=$T/platform/android-36/android.jar
+cd "$(dirname "$0")"; T=${TOOLCHAIN:-../toolchain}; BT=$T/bt/android-16; JAR=$T/platform/android-36/android.jar
 JH=$(ls -d $T/jdk/*/); export JAVA_HOME="$(cygpath -w "$(realpath "$JH")")"; J=$JH/bin
 rm -rf out; mkdir -p out/classes
 "$BT/aapt2.exe" compile --dir res -o out/res.zip
