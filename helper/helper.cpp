@@ -55,7 +55,7 @@ static void WINAPI serviceMain(DWORD, LPWSTR*) {
 #endif
     while (!g_stop) {
         WaitForSingleObject(g_wake, on || quiet ? 2000 : INFINITE); if (g_stop) break;
-        LONG q = InterlockedExchange(&g_search, -1); if (q >= 0) { quiet = q != 0; missing = 0; pauseSearch(quiet); }
+        LONG q = InterlockedExchange(&g_search, -1); if (q >= 0) { quiet = q != 0; missing = 0; pauseSearch(quiet); } else if (quiet) pauseSearch(true); // An adapter that was busy a moment ago gets another try.
         LONG w = InterlockedExchange(&g_want, -1); if (w >= 0) { setMonitor(w != 0); on = w != 0; missing = 0; continue; }
         // The app holds this mutex while it uses the monitor. If it is gone twice in a row, the app crashed or is not running.
         HANDLE m = on || quiet ? OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\UsbDisplayActive") : nullptr; if (m) { CloseHandle(m); missing = 0; } else if ((on || quiet) && ++missing >= 2) { if (on) setMonitor(false); if (quiet) pauseSearch(false); on = quiet = false; }
