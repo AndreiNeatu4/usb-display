@@ -52,6 +52,10 @@ The first Android build creates `android/debug.keystore`, which git ignores. Kee
 - **Tested:** the PC setup file also works on a second PC.
 - **Not tested yet:** PCs that have both a graphics card and video output from the CPU (integrated graphics), other tablets, the uninstaller, and long sessions.
 
+## To do
+
+- [ ] **Duplicate desktop:** when Windows duplicates the tablet screen with one of the other monitors, make sure the picture works as intended and the tablet can still be used for touch gestures.
+
 ## Third-party
 
 `driver/package/` contains the unmodified [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) 26.12.3, MIT license (see `driver/package/LICENSE.txt`).
