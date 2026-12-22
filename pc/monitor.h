@@ -36,11 +36,17 @@ inline std::wstring partner() {
     return L"";
 }
 // The helper service enables or disables the whole device, which also removes it from Windows' display settings.
-inline bool helper(DWORD code) {
-    SC_HANDLE m = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, L"USBDisplayHelper", SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_USER_DEFINED_CONTROL) : nullptr; bool ok = false; SERVICE_STATUS st{};
+inline bool helper(DWORD code, const wchar_t* name = L"USBDisplayHelper") {
+    SC_HANDLE m = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, name, SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_USER_DEFINED_CONTROL) : nullptr; bool ok = false; SERVICE_STATUS st{};
     if (v) { QueryServiceStatus(v, &st); if (code && st.dwCurrentState != SERVICE_RUNNING) { StartServiceW(v, 0, nullptr); for (int i = 0; i < 30 && st.dwCurrentState != SERVICE_RUNNING; i++) { Sleep(100); QueryServiceStatus(v, &st); } } ok = !code || ControlService(v, code, &st); if (!ok) printf("helper service error %lu\n", GetLastError()); CloseServiceHandle(v); }
     if (m) CloseServiceHandle(m); return ok;
 }
+// 130 pauses and 131 resumes Windows' search for other Wi-Fi networks. Development builds use their own service, so the installed one stays as it is.
+#ifdef DEV
+inline bool wifiHelper(DWORD code) { return helper(code, L"USBDisplayHelperDev"); }
+#else
+inline bool wifiHelper(DWORD code) { return helper(code); }
+#endif
 inline LONG apply(const std::wstring& n, int x, int y, int w, int h, int hz) {
     DEVMODEW m{}; m.dmSize = sizeof m; m.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT; m.dmPosition = { x, y }; m.dmPelsWidth = w; m.dmPelsHeight = h; if (w) { m.dmFields |= DM_DISPLAYFREQUENCY | DM_BITSPERPEL; m.dmDisplayFrequency = hz; m.dmBitsPerPel = 32; }
     LONG r = ChangeDisplaySettingsExW(n.c_str(), &m, nullptr, CDS_UPDATEREGISTRY | CDS_NORESET, nullptr); return r == DISP_CHANGE_SUCCESSFUL ? ChangeDisplaySettingsExW(nullptr, nullptr, nullptr, 0, nullptr) : r;

@@ -33,7 +33,7 @@ static void check(HRESULT hr, const char* what) {
 }
 
 // PC -> tablet message types, then tablet -> PC.
-enum : uint8_t { CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13 };
+enum : uint8_t { CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, WIFI_KEY = 6, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13 };
 #pragma pack(push, 1)
 struct Header { uint8_t type; uint32_t len; int64_t ts; };
 #pragma pack(pop)
@@ -41,12 +41,13 @@ struct Header { uint8_t type; uint32_t len; int64_t ts; };
 #include "usb.h"
 #include "monitor.h"
 #include "autostart.h"
+#include "wifi.h"
 
-struct Options { int monitor = -1, /* -1: the virtual monitor, else the primary one */ fps = 60, mbps = 30, seconds = 0, port = 27283; bool hevc = true, synthetic = false, activity = false, retry = false, touchtest = false, viaAdb = false; };
+struct Options { int monitor = -1, /* -1: the virtual monitor, else the primary one */ fps = 60, mbps = 30, seconds = 0, port = 27283; bool hevc = true, synthetic = false, activity = false, retry = false, touchtest = false, viaAdb = false, wifiOnly = false; };
 struct Record { int64_t submit = 0, encoded = 0, sent = 0, recv = 0, decoded = 0, rendered = 0; size_t bytes = 0; };
 
 struct Link {
-    UsbPipe usb; bool viaUsb = false; SOCKET s = INVALID_SOCKET; std::mutex m; std::atomic<bool> alive{ false };
+    UsbPipe usb; wifi::Pipe air; bool viaUsb = false, viaWifi = false; SOCKET s = INVALID_SOCKET; std::mutex m; std::atomic<bool> alive{ false };
     void open(int port) {
         s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         int one = 1; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char*)&one, sizeof one);
@@ -58,17 +59,25 @@ struct Link {
         alive = true;
     }
     void openUsb() { usb.open(); viaUsb = true; alive = true; }
-    void stop() { alive = false; if (viaUsb) usb.abort(); else shutdown(s, SD_BOTH); }
+    // The cable always goes first. Wi-Fi is used when it is switched on and the tablet is not on the cable.
+    void openAny(bool wifiOnly) {
+        std::string why = "waiting for the tablet"; if (!wifiOnly) try { openUsb(); return; } catch (const std::exception& e) { why = e.what(); }
+        auto st = wifi::state(); if (st.key.empty()) throw std::runtime_error(why);
+        sockaddr_in a{}; if (wifi::find(st.key, a) && air.open(a, st.key)) { viaWifi = true; alive = true; return; }
+        throw std::runtime_error(pairedPaths().empty() ? "waiting for the tablet on the cable or Wi-Fi" : why);
+    }
+    void stop() { alive = false; if (viaWifi) air.abort(); else if (viaUsb) usb.abort(); else shutdown(s, SD_BOTH); }
     ~Link() { if (s != INVALID_SOCKET) closesocket(s); }
     bool all(const char* p, size_t n) { while (n) { int k = ::send(s, p, (int)std::min<size_t>(n, 1 << 20), 0); if (k <= 0) { alive = false; return false; } p += k; n -= k; } return true; }
     void send(uint8_t type, int64_t ts, const void* d, size_t n) {
         std::lock_guard<std::mutex> l(m); Header h{ type, (uint32_t)n, ts };
+        if (viaWifi) { if (!alive || !air.write(&h, sizeof h, d, n)) alive = false; return; }
         // One message per USB transfer, so the tablet can always find message boundaries again.
         if (viaUsb) { static thread_local std::vector<char> b; b.resize(sizeof h + n); memcpy(b.data(), &h, sizeof h); if (n) memcpy(b.data() + sizeof h, d, n); if (!usb.write(b.data(), b.size())) alive = false; return; }
         if (n < 1400) { char b[1500]; memcpy(b, &h, sizeof h); if (n) memcpy(b + sizeof h, d, n); all(b, sizeof h + n); }
         else if (all((char*)&h, sizeof h)) all((const char*)d, n);
     }
-    bool read(void* d, size_t n) { char* p = (char*)d; if (viaUsb) { if (!usb.read(p, n)) alive = false; return alive; } while (n) { int k = recv(s, p, (int)n, 0); if (k <= 0) { alive = false; return false; } p += k; n -= k; } return true; }
+    bool read(void* d, size_t n) { char* p = (char*)d; if (viaWifi) { if (!air.read(p, n)) alive = false; return alive; } if (viaUsb) { if (!usb.read(p, n)) alive = false; return alive; } while (n) { int k = recv(s, p, (int)n, 0); if (k <= 0) { alive = false; return false; } p += k; n -= k; } return true; }
 };
 
 // Test aid: a small window that never takes focus and repaints constantly on the captured monitor.
@@ -275,7 +284,8 @@ struct Session {
     }
 
     void run() {
-        if (o.viaAdb) link.open(o.port); else link.openUsb();
+        if (o.viaAdb) link.open(o.port); else link.openAny(o.wifiOnly);
+        wifi::Quiet quiet; if (link.viaWifi) quiet.start(link.air.local);
         linked = true; { // Switching the monitor on takes a moment; keep pinging so the tablet does not give up meanwhile.
             std::atomic<bool> busy{ true }; std::thread ping([&] { while (busy) { link.send(PING, nowUs(), nullptr, 0); Sleep(200); } }); struct Join { std::atomic<bool>& b; std::thread& t; ~Join() { b = false; t.join(); } } join{ busy, ping };
             if (o.monitor < 0 && vmon::expected() && !vmon::on()) throw std::runtime_error("the virtual monitor did not switch on");
@@ -283,8 +293,11 @@ struct Session {
         }
         lastPong = nowUs();
         int32_t cfg[4] = { (int)w, (int)h, o.hevc ? 1 : 0, o.fps }; link.send(CONFIG, nowUs(), cfg, sizeof cfg);
-        setStatus("connected"); std::thread te([this] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); encoderLoop(); }), tr([this] { receiveLoop(); });
-        touch.open(rect);
+        setStatus(link.viaWifi ? "connected over Wi-Fi" : "connected"); std::thread te([this] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); encoderLoop(); }), tr([this] { receiveLoop(); });
+        touch.open(rect); wifi::Bytes sentKey;
+        // Plugging in the cable during a Wi-Fi session moves the screen to the cable. A cable that was already there did not work, so only a new one counts.
+        std::atomic<bool> cable{ false }; std::thread tc; if (link.viaWifi && !o.wifiOnly) tc = std::thread([&] { bool before = !pairedPaths().empty(); while (link.alive && !cable) { for (int i = 0; i < 10 && link.alive; i++) Sleep(100); bool is = !pairedPaths().empty(); if (is && !before) cable = true; before = is; } });
+        struct JoinCable { Link& l; std::thread& t; ~JoinCable() { l.alive = false; if (t.joinable()) t.join(); } } joinCable{ link, tc };
         std::thread ta; if (o.touchtest) ta = std::thread([this] { touchWindow(link.alive, overlay); }); else if (o.activity) ta = std::thread([this] { activityWindow(rect, link.alive); });
         int64_t start = nowUs(), lastPing = 0, lastTouch = 0, lastMode = start, pinchStep = 0, frameTs = 0, nextSynth = start; int n = 0; bool dirty = false; std::vector<BYTE> shape;
         try {
@@ -294,6 +307,8 @@ struct Session {
                     // Only timed tests need the full history; otherwise it would grow all day.
                     if (!o.seconds) { std::lock_guard<std::mutex> l(rm); while (rec.size() > 600) rec.erase(rec.begin()); if (rtts.size() > 1000) rtts.clear(); if (touchLag.size() > 1000) touchLag.clear(); }
                 }
+                if (cable) throw std::runtime_error("switching to the cable");
+                if (link.viaUsb) { auto k = wifi::state().key; if (k != sentKey) { sentKey = k; if (!k.empty()) link.send(WIFI_KEY, nowUs(), k.data(), k.size()); } } // The cable pairs Wi-Fi without typing the code.
                 if (nowUs() - lastPong > 3000000) throw std::runtime_error("the tablet stopped answering");
                 // Leaving duplicate mode does not disturb the real monitor's capture, so it has to be noticed here.
                 if (!twin.empty() && nowUs() - lastMode > 1000000) { lastMode = nowUs(); if (vmon::partner() != twin) throw std::runtime_error("the display changed"); }
@@ -364,7 +379,7 @@ static int program(int argc, char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); timeBeginPeriod(1);
     WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd); CoInitializeEx(nullptr, COINIT_MULTITHREADED); MFStartup(MF_VERSION);
     bool launch = false; Options opt; for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto val = [&] { return i + 1 < argc ? atoi(argv[++i]) : 0; };
-        if (a == "--monitor-test") return vmon::test(); else if (a == "--launch") launch = true; else if (a == "--monitor") opt.monitor = val(); else if (a == "--fps") opt.fps = val(); else if (a == "--mbps") opt.mbps = val(); else if (a == "--seconds") opt.seconds = val(); else if (a == "--port") opt.port = val(); else if (a == "--h264") opt.hevc = false; else if (a == "--touchtest") opt.touchtest = true; else if (a == "--adb") opt.viaAdb = true; else if (a == "--retry") opt.retry = true; else if (a == "--activity") opt.activity = true; else if (a == "--synthetic") opt.synthetic = true; else { printf("unknown option %s\n", a.c_str()); return 2; } }
+        if (a == "--monitor-test") return vmon::test(); else if (a == "--wifi-only") opt.wifiOnly = true; else if (a == "--wifi-code") { wifi::State st; st.code = argv[++i]; st.key = wifi::keyFromCode(st.code); wifi::g_state = st; } else if (a == "--launch") launch = true; else if (a == "--monitor") opt.monitor = val(); else if (a == "--fps") opt.fps = val(); else if (a == "--mbps") opt.mbps = val(); else if (a == "--seconds") opt.seconds = val(); else if (a == "--port") opt.port = val(); else if (a == "--h264") opt.hevc = false; else if (a == "--touchtest") opt.touchtest = true; else if (a == "--adb") opt.viaAdb = true; else if (a == "--retry") opt.retry = true; else if (a == "--activity") opt.activity = true; else if (a == "--synthetic") opt.synthetic = true; else { printf("unknown option %s\n", a.c_str()); return 2; } }
     // Display changes, the lock screen and unplugging all end a session, so keep reconnecting unless this is a timed test.
     std::string last; bool opened = false; int64_t seen = nowUs(); // When the tablet was last connected.
     for (;;) {
@@ -381,7 +396,7 @@ static int program(int argc, char** argv) {
         setStatus(why); last = why;
         // Unplugged: hand the windows back quickly. Plugged in but silent (locked, app in the background): allow a little longer.
         bool plugged = false; for (auto& p : pairedPaths()) plugged |= isAccessory(p);
-        if (!opt.viaAdb && opt.monitor < 0 && nowUs() - seen > (plugged ? 10000000 : 1500000)) vmon::off();
+        if (!opt.viaAdb && opt.monitor < 0 && nowUs() - seen > (plugged ? 10000000 : wifi::state().key.empty() ? 1500000 : 6000000)) vmon::off();
         Sleep(700);
     }
 }
@@ -392,14 +407,18 @@ static void setStatus(const std::string& t) {
     static std::string shown; if (t == shown) return; shown = t; printf("status: %s\n", t.c_str()); std::wstring w = APP_NAME L": " + std::wstring(t.begin(), t.end()); wcsncpy_s(g_icon.szTip, w.c_str(), _TRUNCATE);
     if (g_tray) { g_icon.uFlags = NIF_TIP; Shell_NotifyIconW(NIM_MODIFY, &g_icon); }
 }
+static void showCode(HWND h) {
+    std::string c = wifi::state().code; if (c.size() != 12) return; std::wstring t(c.begin(), c.end());
+    MessageBoxW(h, (L"Wi-Fi code:   " + t.substr(0, 4) + L" - " + t.substr(4, 4) + L" - " + t.substr(8) + L"\n\n1. Connect the tablet and this PC to the same Wi-Fi network or router, or connect the tablet to this PC's Mobile hotspot.\n2. Open the app on the tablet, tap \"Connect over Wi-Fi\" and type this code.\n\nYou only do this once per tablet. A tablet that is plugged in with the cable gets the code by itself.\n\nSwitching Wi-Fi off in the menu makes this code invalid.").c_str(), APP_NAME, MB_OK | MB_ICONINFORMATION);
+}
 static LRESULT CALLBACK trayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     static UINT created = RegisterWindowMessageW(L"TaskbarCreated");
     if (m == created) { g_icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; Shell_NotifyIconW(NIM_ADD, &g_icon); return 0; }
     if (m == WM_APP && (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_LBUTTONUP)) {
         HMENU menu = CreatePopupMenu(); AppendMenuW(menu, MF_GRAYED, 0, g_icon.szTip); AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        bool startup = autostart::enabled(APP_NAME); AppendMenuW(menu, startup ? MF_CHECKED : 0, 3, L"Start with Windows"); AppendMenuW(menu, 0, 2, L"Display settings"); AppendMenuW(menu, 0, 1, L"Exit"); POINT p; GetCursorPos(&p); SetForegroundWindow(h);
+        bool startup = autostart::enabled(APP_NAME); AppendMenuW(menu, startup ? MF_CHECKED : 0, 3, L"Start with Windows"); bool air = !wifi::state().code.empty(); AppendMenuW(menu, air ? MF_CHECKED : 0, 4, L"Use Wi-Fi when unplugged"); if (air) AppendMenuW(menu, 0, 5, L"Show Wi-Fi code"); AppendMenuW(menu, 0, 2, L"Display settings"); AppendMenuW(menu, 0, 1, L"Exit"); POINT p; GetCursorPos(&p); SetForegroundWindow(h);
         int c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, nullptr); DestroyMenu(menu);
-        if (c == 1) DestroyWindow(h); else if (c == 3) { if (!autostart::set(APP_NAME, !startup)) MessageBoxW(h, L"Windows did not allow changing this setting.", APP_NAME, MB_OK | MB_ICONWARNING); } else if (c == 2) ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL); return 0;
+        if (c == 1) DestroyWindow(h); else if (c == 4) { if (!wifi::enable(!air)) MessageBoxW(h, L"Wi-Fi could not be switched on.", APP_NAME, MB_OK | MB_ICONWARNING); else if (!air) showCode(h); } else if (c == 5) showCode(h); else if (c == 3) { if (!autostart::set(APP_NAME, !startup)) MessageBoxW(h, L"Windows did not allow changing this setting.", APP_NAME, MB_OK | MB_ICONWARNING); } else if (c == 2) ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL); return 0;
     }
     if (m == WM_DESTROY) { Shell_NotifyIconW(NIM_DELETE, &g_icon); vmon::off(true); PostQuitMessage(0); return 0; }
     if (m == WM_ENDSESSION && w) { vmon::off(true); return 0; }
@@ -418,7 +437,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     g_icon.cbSize = sizeof g_icon; g_icon.hWnd = g_tray; g_icon.uID = 1; g_icon.uCallbackMessage = WM_APP; g_icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_icon.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); if (!g_icon.hIcon) g_icon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
     wcscpy_s(g_icon.szTip, APP_NAME L": starting"); Shell_NotifyIconW(NIM_ADD, &g_icon);
-    std::thread([] { program(__argc, __argv); }).detach();
+    wifi::load(); std::thread([] { program(__argc, __argv); }).detach();
     MSG m; while (GetMessage(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessage(&m); } ExitProcess(0);
 }
 #else

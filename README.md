@@ -25,11 +25,26 @@ While paired, the tablet uses the WinUSB driver on that PC, so it does not appea
 |---|---|
 | `pc/` | Tray app: screen capture, encoding, USB link, touch input, monitor switching |
 | `android/` | Tablet app: decoding, cursor overlay, touch |
-| `helper/` | Windows service that only enables or disables the virtual monitor |
+| `helper/` | Windows service that only switches the virtual monitor and pauses Windows' Wi-Fi search |
+| `tests/` | Security checks for the Wi-Fi link |
 | `setup/` | Single-file installer and uninstaller |
 | `driver/` | Virtual Display Driver and its settings |
 
 The PC switches the tablet to Android Open Accessory mode and talks to it through WinUSB.
+
+## Wi-Fi (in development, not in a release yet)
+
+Wi-Fi is optional and off by default. The cable is always used first.
+
+1. On the PC, click the icon next to the clock and turn on **Use Wi-Fi when unplugged**. It shows a 12-character code.
+2. Put the tablet and the PC on the same network: the same Wi-Fi or router, or the PC's own Mobile hotspot.
+3. On the tablet, tap **Connect over Wi-Fi** and type the code. A tablet connected by cable gets it by itself.
+
+This is done once per tablet. After that they find each other, without addresses to type. Guest and some company networks keep devices apart, and then this cannot work.
+
+- Both sides prove that they know the code, every session uses new keys, and everything is encrypted (ECDH P-256, AES-256-GCM). Other devices get no answer.
+- Windows searches for other networks once a minute, which can freeze the picture for seconds. USB Display pauses that search while it streams over the PC's own Wi-Fi, and turns it back on afterwards.
+- Turning Wi-Fi off in the menu deletes the code and unpairs every tablet.
 
 ## Build
 
@@ -61,6 +76,10 @@ Development builds do not replace an installed USB Display: they have their own 
 1. Run `bash android/build.sh dev` and `pc\build.bat`, then install `dist/USBDisplay-tablet-dev.apk` on the tablet.
 2. Exit the installed USB Display and replug the tablet.
 3. Run `pc\out\USBDisplay-dev.exe`, or `pc\out\devconsole.exe` to see the log in a terminal.
+
+For Wi-Fi without freezes, also run `helper\build.bat`, then `helper\dev-service.ps1 install` as administrator (`remove` undoes it).
+
+To check the Wi-Fi security on one PC, run `bash tests/wifi/run.sh`.
 
 Do not run a setup file built from `develop` on a PC that should keep the stable version, because setup replaces it.
 

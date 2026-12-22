@@ -1,11 +1,13 @@
 package dev.usbdisplay;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.*;
 import android.graphics.*;
 import android.hardware.usb.*;
 import android.media.*;
 import android.net.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import android.os.Process;
 import android.system.*;
@@ -14,13 +16,14 @@ import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.nio.*;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "UsbDisplay";
-    static final int CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13;
+    static final int CONFIG = 1, VIDEO = 2, CURSOR_POS = 3, CURSOR_SHAPE = 4, PING = 5, WIFI_KEY = 6, PONG = 10, DECODED = 11, RENDERED = 12, TOUCH = 13;
     static final int SHELL_UID = 2000;
-    FrameLayout root; SurfaceView video; CursorView cursor; TextView status;
+    FrameLayout root; SurfaceView video; CursorView cursor; TextView status; LinearLayout waiting; Button wifiButton;
     volatile Surface surface; volatile int vw = 2560, vh = 1440; 
     float maxRate = 60; volatile boolean running; LocalServerSocket server; volatile LocalSocket client;
     HandlerThread callbacks, input; Handler inputHandler; volatile Session session;
@@ -42,17 +45,54 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         root = new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
         video = new SurfaceView(this); video.getHolder().addCallback(this);
         cursor = new CursorView();
-        status = new TextView(this); status.setText("USB Display\n\nWaiting for the PC. Plug in the cable and start USB Display on the PC."); status.setTextColor(Color.WHITE); status.setTextSize(22); status.setGravity(Gravity.CENTER);
+        status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(22); status.setGravity(Gravity.CENTER);
         root.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         root.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(status, new FrameLayout.LayoutParams(-1, -1));
+        wifiButton = new Button(this); wifiButton.setText("Connect over Wi-Fi"); wifiButton.setOnClickListener(v -> askCode());
+        waiting = new LinearLayout(this); waiting.setOrientation(LinearLayout.VERTICAL); waiting.setGravity(Gravity.CENTER); waiting.addView(status); LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2); bp.topMargin = 60; bp.gravity = Gravity.CENTER; waiting.addView(wifiButton, bp);
+        root.addView(waiting, new FrameLayout.LayoutParams(-1, -1)); describe();
         root.addOnLayoutChangeListener((v, l, t, r, bo, a, c, d, e) -> { if (r - l != d - a || bo - t != e - c) root.post(this::fit); });
         setContentView(root);
+        awake = getApplicationContext().getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "usbdisplay:link"); awake.setReferenceCounted(false);
         callbacks = new HandlerThread("codec-callbacks", Process.THREAD_PRIORITY_URGENT_DISPLAY); callbacks.start();
         input = new HandlerThread("touch-sender", Process.THREAD_PRIORITY_URGENT_DISPLAY); input.start(); inputHandler = new Handler(input.getLooper());
         root.setOnTouchListener((v, e) -> onTouch(e));
         running = true; new Thread(this::serve, "server").start();
         registerReceiver(permission, new IntentFilter(ACTION_PERMISSION), RECEIVER_NOT_EXPORTED); new Handler(callbacks.getLooper()).post(this::watch); openAccessory();
+    }
+    // ---- Wi-Fi link ----
+    WifiLink wifi; WifiManager.WifiLock awake; volatile List<byte[]> wifiKeys = new ArrayList<>(); final Object oneSession = new Object();
+    int wifiPort() { return getPackageName().endsWith(".dev") ? 27286 : 27284; } // Must match pc/wifi.h.
+    void loadKeys() { List<byte[]> l = new ArrayList<>(); for (String h : getSharedPreferences("wifi", 0).getString("keys", "").split(",")) if (h.length() == 64) l.add(new java.math.BigInteger("01" + h, 16).toByteArray()); List<byte[]> r = new ArrayList<>(); for (byte[] k : l) r.add(Arrays.copyOfRange(k, 1, 33)); wifiKeys = r; }
+    /** Remembers the PCs that were paired last, newest first. */
+    void addKey(byte[] key) {
+        for (byte[] k : wifiKeys) if (Arrays.equals(k, key)) return; StringBuilder s = new StringBuilder(); List<byte[]> all = new ArrayList<>(); all.add(key); all.addAll(wifiKeys);
+        for (byte[] k : all.subList(0, Math.min(5, all.size()))) { if (s.length() > 0) s.append(','); for (byte x : k) s.append(String.format("%02x", x & 255)); }
+        getSharedPreferences("wifi", 0).edit().putString("keys", s.toString()).apply(); loadKeys(); Log.i(TAG, "paired for Wi-Fi"); runOnUiThread(() -> { describe(); if (visible) startWifi(); });
+    }
+    boolean visible;
+    @Override protected void onStart() { super.onStart(); visible = true; loadKeys(); describe(); startWifi(); }
+    @Override protected void onStop() { super.onStop(); visible = false; if (wifi != null) { wifi.stop(); wifi = null; } }
+    void startWifi() {
+        if (wifi != null || wifiKeys.isEmpty()) return; WifiLink w = new WifiLink(new WifiLink.Host() {
+            @Override public List<byte[]> keys() { return wifiKeys; }
+            @Override public boolean busy() { Session s = session; return surface == null || (s != null && s.live); }
+            @Override public void serve(InputStream in, OutputStream out) throws Exception {
+                Session s = new Session(in, out, false); lastData = SystemClock.elapsedRealtime(); session = s; awake.acquire(); Log.i(TAG, "Wi-Fi session");
+                try { s.run(); } finally { awake.release(); if (session == s) { session = null; showWaiting(); } }
+            }
+            @Override public void log(String s) { Log.i(TAG, s); }
+        }, wifiPort());
+        try { w.start(); wifi = w; } catch (IOException e) { Log.e(TAG, "Wi-Fi link failed", e); }
+    }
+    void describe() { status.setText("USB Display\n\nWaiting for the PC. Start USB Display on the PC, then " + (wifiKeys.isEmpty() ? "plug in the cable or connect over Wi-Fi." : "plug in the cable or use the same Wi-Fi network.")); wifiButton.setText(wifiKeys.isEmpty() ? "Connect over Wi-Fi" : "Pair another PC over Wi-Fi"); }
+    void askCode() {
+        EditText t = new EditText(this); t.setSingleLine(); t.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); t.setHint("XXXX XXXX XXXX");
+        new AlertDialog.Builder(this).setTitle("Wi-Fi code").setMessage("On the PC, click the USB Display icon next to the clock and turn on \"Use Wi-Fi when unplugged\". Type the code it shows.").setView(t).setNegativeButton("Cancel", null).setPositiveButton("Connect", (d, w) -> {
+            String c = t.getText().toString().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+            if (!c.matches("[A-HJ-NP-Z2-9]{12}")) { Toast.makeText(this, "The code has 12 letters and digits, without I, O, 0 and 1.", Toast.LENGTH_LONG).show(); return; }
+            new Thread(() -> { try { addKey(WifiLink.keyFromCode(c)); } catch (Exception e) { Log.e(TAG, "code failed", e); } }).start(); Toast.makeText(this, "Looking for the PC...", Toast.LENGTH_LONG).show();
+        }).show();
     }
     // ---- Direct USB link (accessory mode) ----
     static final String ACTION_PERMISSION = "dev.usbdisplay.PERMISSION";
@@ -92,7 +132,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             while (running) {
                 while (!greeted) greeted = in.fill();
                 greeted = false; byte[] ack = new byte[13]; ack[0] = HELLO_ACK; System.arraycopy(in.nonce, 0, ack, 5, 8); out.write(ack, 0, 13);
-                try { lastData = SystemClock.elapsedRealtime(); session = new Session(in, out); session.run(); }
+                try { lastData = SystemClock.elapsedRealtime(); session = new Session(in, out, true); session.run(); }
                 catch (NewSession e) { greeted = true; } catch (EOFException e) { throw e; } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
                 session = null; if (!greeted) showWaiting();
             }
@@ -100,10 +140,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         session = null; try { f.close(); } catch (IOException e) { }
         showWaiting(); runOnUiThread(() -> { accessory = null; asked = false; openAccessory(); });
     }
-    void showWaiting() { runOnUiThread(() -> { cursor.move(0, 0, false); status.setVisibility(View.VISIBLE); }); }
+    void showWaiting() { runOnUiThread(() -> { if (session != null) return; cursor.move(0, 0, false); waiting.setVisibility(View.VISIBLE); }); }
     /** USB has no "PC program closed" signal, so treat silence as the end of a session. The PC pings ten times a second. */
     void watch() {
-        Session s = session; if (s != null && s.live && lastData != 0 && SystemClock.elapsedRealtime() - lastData > 2500) { s.live = false; showWaiting(); }
+        Session s = session; if (s != null && s.live && lastData != 0 && SystemClock.elapsedRealtime() - lastData > 2500) { s.live = false; runOnUiThread(() -> { cursor.move(0, 0, false); waiting.setVisibility(View.VISIBLE); }); }
         if (running) new Handler(callbacks.getLooper()).postDelayed(this::watch, 500);
     }
     @Override public void onWindowFocusChanged(boolean f) {
@@ -152,7 +192,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (!running) break;
                 int uid = s.getPeerCredentials().getUid(); // Only adb may feed the display, not other apps.
                 if (uid != SHELL_UID && uid != 0) { Log.w(TAG, "refused uid " + uid); continue; }
-                client = s; lastData = 0; s.getOutputStream().write('U'); session = new Session(new BufferedInputStream(s.getInputStream(), 1 << 18), s.getOutputStream()); session.run();
+                client = s; lastData = 0; s.getOutputStream().write('U'); session = new Session(new BufferedInputStream(s.getInputStream(), 1 << 18), s.getOutputStream(), false); session.run();
             } catch (Exception e) { Log.i(TAG, "session ended: " + e); }
             client = null; session = null;
             showWaiting();
@@ -162,11 +202,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     class Session {
         final DataInputStream in; final OutputStream out; final ByteBuffer msg = ByteBuffer.allocate(400).order(ByteOrder.LITTLE_ENDIAN);
         final ConcurrentHashMap<Long, Long> received = new ConcurrentHashMap<>(); MediaCodec codec; volatile boolean live = true; Thread drain;
-Session(InputStream i, OutputStream o) { in = new DataInputStream(i); out = o; }
+        final boolean cable; Session(InputStream i, OutputStream o, boolean cable) { in = new DataInputStream(i); out = o; this.cable = cable; }
         synchronized void send(int type, long ts, long... v) {
             try { msg.clear(); msg.put((byte) type).putInt(v.length * 8).putLong(ts); for (long x : v) msg.putLong(x); out.write(msg.array(), 0, msg.position()); } catch (IOException e) { live = false; }
         }
-        void run() throws Exception {
+        /** The next session waits until the previous one has let go of the decoder and the screen. */
+        void run() throws Exception { synchronized (oneSession) { work(); } }
+        void work() throws Exception {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
             Log.i(TAG, "PC connected"); byte[] head = new byte[13], buf = new byte[1 << 20];
             try {
@@ -178,6 +220,7 @@ Session(InputStream i, OutputStream o) { in = new DataInputStream(i); out = o; }
                     switch (type) {
                         case PING: send(PONG, ts, System.nanoTime() / 1000); break;
                         case CONFIG: configure(d.getInt(), d.getInt(), d.getInt() == 1, d.getInt()); break;
+                        case WIFI_KEY: if (cable && len == 32) addKey(Arrays.copyOf(buf, 32)); break; // Only ever accepted through the cable.
                         case VIDEO:
                             received.put(ts, System.nanoTime() / 1000); int i = codec.dequeueInputBuffer(1000000); if (i < 0) throw new IOException("decoder stalled");
                             codec.getInputBuffer(i).put(buf, 0, len); codec.queueInputBuffer(i, 0, len, ts, 0); break;
@@ -191,7 +234,7 @@ Session(InputStream i, OutputStream o) { in = new DataInputStream(i); out = o; }
             }
         }
         void configure(int w, int h, boolean hevc, int fps) throws Exception {
-            vw = w; vh = h; runOnUiThread(() -> { fit(); status.setVisibility(View.GONE); });
+            vw = w; vh = h; runOnUiThread(() -> { fit(); waiting.setVisibility(View.GONE); });
             for (int i = 0; surface == null && i < 100; i++) Thread.sleep(20);
             if (surface == null) throw new IOException("no surface");
             String mime = hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC; MediaFormat f = MediaFormat.createVideoFormat(mime, w, h);
